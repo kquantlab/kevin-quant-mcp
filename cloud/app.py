@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from authorization import Owner, secret
-from store import Store
+from store import Store, StorageError
 
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
@@ -62,7 +62,20 @@ def build(base, db, worker_secret):
     async def worker(request):
         if not hmac.compare_digest(request.headers.get("x-worker-key","").encode(),worker_secret.encode()):
             return answer({"error":"unauthorized"},401)
+        try:
+            return await handle_worker(request)
+        except StorageError as exc:
+            return answer({"error":str(exc)},503)
+
+    async def handle_worker(request):
         action = request.path_params["action"]
+        if action=="diagnose":
+            # Verify encrypted SET and GETDEL on an isolated key, never touch a real job.
+            test_key=secret()
+            await db.put("probe",test_key,"ok",30)
+            if await db.get("probe",test_key,take=True)!="ok":
+                return answer({"error":"redis_roundtrip"},503)
+            return answer({"storage":"ok"})
         if action=="pair":
             pin, generation = secret(), secret()
             await db.put("generation","",generation,900)
@@ -92,7 +105,7 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"2.3","mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"2.3","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     doc=next(r for r in app.routes if r.path=="/.well-known/oauth-protected-resource/mcp")
@@ -118,7 +131,7 @@ def configured():
     host=env.get("VERCEL_PROJECT_PRODUCTION_URL","")
     base=env.get("PUBLIC_URL","https://"+host).rstrip("/")
     key=env.get("WORKER_SECRET","")
-    url=(env.get("UPSTASH_REDIS_REST_URL") or env.get("KV_REST_API_URL","")).rstrip("/")
+    url=(env.get("UPSTASH_REDIS_REST_URL") or env.get("KV_REST_API_URL","")).strip().rstrip("/")
     token=env.get("UPSTASH_REDIS_REST_TOKEN") or env.get("KV_REST_API_TOKEN","")
     if (not re.fullmatch(r"https://[a-z0-9.-]+\.vercel\.app",base)
         or not re.fullmatch(r"[a-f0-9]{64}",key) or not token or not url

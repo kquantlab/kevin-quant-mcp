@@ -25,6 +25,8 @@ def new():
                       base_url=base,follow_redirects=False)
 
 with new() as c:
+    assert c.post("/worker/diagnose").status_code==401
+    assert c.post("/worker/diagnose",headers=wh).json()=={"storage":"ok"}
     assert c.post("/worker/pair").status_code==401
     assert c.post("/worker/poll",headers={"x-worker-key":"wrong"}).status_code==401
     headers={"accept":"application/json, text/event-stream"}

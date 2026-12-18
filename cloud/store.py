@@ -7,22 +7,48 @@ import httpx2
 from cryptography.fernet import Fernet
 
 
+class StorageError(RuntimeError):
+    """Only fixed diagnostic codes, never provider messages, URLs or credentials."""
+
+
 class Store:
     def __init__(self, url, token, key, base):
         if not re.fullmatch(r"https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.upstash\.io", url):
             raise ValueError("Use the Upstash HTTPS REST URL")
         self.url = url
-        self.token = token
+        self.token = token.strip()
         self.prefix = "v23:" + hashlib.sha256(base.encode()).hexdigest()[:16] + ":"
         self.box = Fernet(base64.urlsafe_b64encode(hashlib.sha256(("store:"+key).encode()).digest()))
 
     async def command(self, *args):
-        async with httpx2.AsyncClient(timeout=4, follow_redirects=False) as client:
-            res = await client.post(self.url, json=list(args),
-                                    headers={"Authorization": "Bearer "+self.token})
-            if res.status_code != 200 or "error" in res.json():
-                raise RuntimeError("Storage unavailable")
-            return res.json()["result"]
+        if not self.token or not self.token.isascii() or any(
+            ord(c)<33 or ord(c)>126 or c in ("'",'"') for c in self.token
+        ):
+            raise StorageError("redis_token_format")
+        try:
+            async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
+                res = await client.post(self.url, json=list(args),
+                                        headers={"Authorization": "Bearer "+self.token})
+        except httpx2.TimeoutException:
+            raise StorageError("redis_timeout") from None
+        except httpx2.HTTPError:
+            raise StorageError("redis_transport") from None
+        try:
+            payload = res.json()
+        except ValueError:
+            payload = {}
+        if not isinstance(payload,dict):
+            payload = {}
+        error = str(payload.get("error","")).lower()
+        if "noperm" in error or "read only" in error or "readonly" in error:
+            raise StorageError("redis_permission")
+        if res.status_code in (401,403) or "wrongpass" in error or "unauthorized" in error:
+            raise StorageError("redis_auth")
+        if res.status_code==429 or "limit exceeded" in error:
+            raise StorageError("redis_limit")
+        if res.status_code!=200 or error or "result" not in payload:
+            raise StorageError("redis_response_"+str(res.status_code))
+        return payload["result"]
 
     def name(self, bucket, key):
         return self.prefix + bucket + ":" + hashlib.sha256(key.encode()).hexdigest()

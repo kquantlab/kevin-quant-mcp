@@ -73,8 +73,19 @@ def connect(base,key):
     def post(action,data=None):
         req=urllib.request.Request(base+"/worker/"+action,json.dumps(data,ensure_ascii=False).encode(),
                                    {"X-Worker-Key":key,"Content-Type":"application/json"})
-        with opener.open(req,timeout=12) as res:
-            return json.loads(res.read(200000))
+        try:
+            with opener.open(req,timeout=18) as res:
+                return json.loads(res.read(200000))
+        except urllib.error.HTTPError as exc:
+            try:
+                error=json.loads(exc.read(1024)).get("error","")
+            except (ValueError,AttributeError):
+                error=""
+            if isinstance(error,str) and re.fullmatch(r"redis_[a-z_0-9]{1,32}|unauthorized",error):
+                exc.reason=error
+            else:
+                exc.reason="Check Vercel runtime logs"
+            raise
     return post
 
 
@@ -93,16 +104,20 @@ def once(root,post):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["run","pair","revoke","check"])
+    parser.add_argument("mode",choices=["run","pair","diagnose","revoke","check"])
     mode=parser.parse_args().mode
     root=DEFAULT_ROOT
     if mode=="check":
         print("Eligible files:",len(catalog(root)))
         return
     post=connect(os.environ["KEVIN_URL"],os.environ.pop("KEVIN_SECRET"))
+    if mode=="diagnose":
+        print("Worker authentication and Redis roundtrip:",post("diagnose")["storage"])
+        return
     if mode=="pair":
+        pin=post("pair")["pin"]
         print("One-time approval code (15 minutes). Only enter on your own Vercel site:")
-        print(post("pair")["pin"])
+        print(pin)
         return
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
@@ -125,4 +140,7 @@ def main():
 
 
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"HTTP {exc.code}: {exc.reason}") from None
