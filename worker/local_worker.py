@@ -1,4 +1,4 @@
-"""V2.4 Beta Windows worker. Legacy file operations plus local read-only S6 queries."""
+"""V2.4.1 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import s6_reader
+import research_memory
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -38,7 +39,9 @@ def read(stream):
     return data.decode("utf-8-sig")
 
 
-def execute(root,tool,args):
+def execute(root,tool,args,*,note_grant=False):
+    if tool in (research_memory.READ,research_memory.SAVE):
+        return research_memory.dispatch(tool,args,note_grant)
     if tool in s6_reader.TOOLS:
         return s6_reader.read(tool,args)
     files=catalog(root)
@@ -101,7 +104,7 @@ def once(root,post):
     if not job or job["until"]<=time.time():
         return False
     try:
-        result=execute(root,job["tool"],job["args"])
+        result=execute(root,job["tool"],job["args"],note_grant=job.get("note_grant",False))
         reply={"id":job["id"],"ok":True,"data":result}
     except Exception:
         reply={"id":job["id"],"ok":False}
@@ -130,7 +133,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("Read-only Worker running; Ctrl+C stops polling.",flush=True)
+    print("V2.4.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():

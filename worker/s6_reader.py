@@ -1,4 +1,4 @@
-"""V2.4 Beta. Only fixed local S6 projections. No raw SQL, filesystem paths or writes from MCP."""
+"""V2.4.1. Only fixed local S6 projections. No raw SQL, filesystem paths or writes from MCP."""
 import json, re, sqlite3
 from contextlib import closing
 from datetime import date
@@ -37,7 +37,7 @@ def read(tool,args):
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
             result=query(db,tool,**args)
-            require(len(json.dumps(result))<110000)
+            require(len(json.dumps(result,ensure_ascii=False).encode())<140000)
             return {"source":"S6 SQLite","tool":tool,**result}
     except sqlite3.Error:
         return {"error":"S6_DATABASE_UNAVAILABLE_OR_INCOMPATIBLE"}
@@ -57,7 +57,7 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     def details(rid):
         return {x["name"]:x["value"] for x in many("SELECT name,value FROM parameters WHERE run_id=? ORDER BY name LIMIT 100",(rid,))}
     if tool=="system_status":
-        return {"worker_version":"2.4-beta","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
+        return {"worker_version":"2.4.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
             **many("SELECT count(distinct experiment_id) experiments,count(*) revisions,max(indexed_utc) last_indexed_utc FROM experiments")[0]}
     if tool=="get_research_history":
         return page("SELECT e.experiment_id,e.revision,e.indexed_utc,e.fingerprint FROM experiments e ORDER BY e.run_id DESC")
@@ -101,7 +101,11 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     if tool in ("get_research_findings","get_research_decisions"):
         sql=("SELECT id,finding,evidence FROM research_findings" if tool=="get_research_findings"
              else "SELECT id,decision,revisit_when FROM research_decisions")
-        return {**meta,**page(sql+" WHERE run_id=? ORDER BY id DESC",(rid,))}
+        data=page(sql+" WHERE run_id=? ORDER BY id DESC",(rid,))
+        while len(data["rows"])>1 and len(json.dumps(data,ensure_ascii=False).encode())>100000:
+            data["rows"].pop()
+            data["next_offset"]=offset+len(data["rows"])
+        return {**meta,**data}
     for d in (start,end):
         if d: require(date.fromisoformat(d).isoformat()==d)
     require(not start or not end or start<=end)

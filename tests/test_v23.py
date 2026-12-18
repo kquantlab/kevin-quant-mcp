@@ -10,6 +10,9 @@ from app import build
 from store import Store
 from local_worker import once,execute
 import s6_reader
+import os,sqlite3
+write_mode=os.environ.get('TEST_MEMORY')=='1'
+scope="research.read research.memory" if write_mode else "research.read"
 logging.disable(logging.CRITICAL)
 
 base="https://sample.vercel.app"
@@ -38,9 +41,11 @@ with new() as c:
     call("tools/list",status=401)
     assert c.get("/.well-known/oauth-protected-resource").json()==c.get("/.well-known/oauth-protected-resource/mcp").json()
     assert c.get("/.well-known/oauth-protected-resource/mcp").json()["resource"]==base+'/mcp'
+    assert "research.memory" in c.get("/.well-known/oauth-protected-resource/mcp").json()["scopes_supported"]
     assert c.get("/.well-known/oauth-authorization-server").json()["issuer"]==base
+    assert "research.memory" in c.get("/.well-known/oauth-authorization-server").json()["scopes_supported"]
     def register(uri):
-        return c.post("/register",json={"redirect_uris":[uri],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"scope":"research.read"})
+        return c.post("/register",json={"redirect_uris":[uri],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"scope":scope})
     assert register("https://example.org/callback").status_code==400
     r=register(callback)
     assert r.status_code==201,r.text
@@ -48,19 +53,20 @@ with new() as c:
     verifier=secrets.token_urlsafe(48)
     challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     params=dict(client_id=cid,redirect_uri=callback,resource=base+'/mcp')
-    r=c.get("/authorize",params=dict(**params,state="test",response_type="code",code_challenge=challenge,code_challenge_method="S256",scope="research.read"))
+    r=c.get("/authorize",params=dict(**params,state="test",response_type="code",code_challenge=challenge,code_challenge_method="S256",scope=scope))
     assert r.is_redirect,r.text
     path=r.headers["location"].removeprefix(base)
     page=c.get(path)
     assert page.status_code==200 and page.headers["referrer-policy"]=="same-origin"
     assert "S6 SQLite" in page.text
+    assert ("name=memory" in page.text)==write_mode
     pin=c.post("/worker/pair",headers=wh).json()["pin"]
     for origin in ("null","https://example.org",None):
         denied=c.post(path,data={"pin":pin},headers={"Origin":origin} if origin else {})
         assert denied.status_code==403
     assert pin
     def approve(pin):
-        return c.post(path,data={"pin":pin},headers={"Origin":base})
+        return c.post(path,data={"pin":pin,"memory":"yes"},headers={"Origin":base})
     assert approve("wrong").status_code==403
     r=approve(pin)
     assert r.status_code==303,r.text
@@ -75,8 +81,8 @@ with new() as c:
     token=r.json()["access_token"]
     headers["Authorization"]="Bearer "+token
     tools=call("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS
-    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | {"save_research_note","get_research_memory"}
+    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}=={"save_research_note"}
     def use(name,**args):
         r=call("tools/call",dict(name=name,arguments=args))
         if r.get("isError") or "structuredContent" in r:
@@ -87,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==14
+    assert len(call("tools/list")["tools"])==16
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -144,11 +150,38 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             }.items():
                 result=use(tool,**args)["structuredContent"]
                 assert result.get("source")=="S6 SQLite" and result.get("tool")==tool, result.keys()
+                if tool=="system_status": assert result["memory_append_authorized"]==write_mode
                 if tool=="compare_experiments": assert result["error"]=="EXPERIMENT_NOT_FOUND"
                 else: assert "error" not in result
                 if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
                 if tool in ("get_trades","get_equity_curve"): assert len(result["rows"])==(21 if tool=="get_trades" else 49)
             print("PASS 11 S6 tools via MCP + simulated queue + local SQLite")
+        original=s6_reader.DB
+        try:
+            s6_reader.DB=directory/"synthetic.db"
+            with sqlite3.connect(s6_reader.DB) as fixture:
+                fixture.executescript("""
+                CREATE TABLE experiments(run_id INTEGER PRIMARY KEY,experiment_id TEXT,revision INTEGER);
+                INSERT INTO experiments VALUES(1,'E001',1);
+                CREATE TABLE research_findings(id INTEGER PRIMARY KEY,run_id INTEGER,finding TEXT,evidence TEXT);
+                CREATE TABLE research_decisions(id INTEGER PRIMARY KEY,run_id INTEGER,decision TEXT,revisit_when TEXT);
+                """)
+            fixture.close()
+            note=dict(experiment_id="E001",revision=1,conclusion="实验结论",failure_reason="假设原因",
+                      cause_status="hypothesis",next_step="逐笔查证",evidence="summary.csv")
+            assert use("get_research_memory")["structuredContent"]["rows"]==[]
+            out=use("save_research_note",**note)
+            if write_mode:
+                assert out["structuredContent"]["status"]=="saved",out
+                assert use("save_research_note",**note)["structuredContent"]["status"]=="already_saved"
+                mem=use("get_research_memory",keyword="查证")["structuredContent"]["rows"]
+                assert len(mem)==1 and all(mem[0][k]==v for k,v in note.items())
+                print("PASS note grant, refresh, append, deduplication and retrieval")
+            else:
+                assert out["isError"]
+                print("PASS read-only session denies append")
+        finally:
+            s6_reader.DB=original
         assert use("start_v172",mode="quick")["isError"]
         print("PASS queue, files, ZIP, traversal rejection, no execution")
     finally:
