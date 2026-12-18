@@ -1,0 +1,128 @@
+"""V2.3 Windows worker. Only outbound HTTPS and three bounded file operations."""
+import argparse
+import json
+import os
+import re
+import time
+import urllib.request
+import urllib.error
+import zipfile
+from pathlib import Path
+
+DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
+NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
+LIMIT=16_000_000
+
+
+def catalog(root):
+    root=root.resolve(strict=True)
+    return {p.name:p for p in sorted(root.glob("v*"),reverse=True)
+            if NAME.fullmatch(p.name) and not p.is_symlink() and p.is_file()
+            and p.resolve().parent==root and p.stat().st_nlink==1}
+
+
+def page(text,offset):
+    end=offset+12000
+    return {"text":text[offset:end],"next_offset":end if end<len(text) else None}
+
+
+def read(stream):
+    data=stream.read(LIMIT+1)
+    if len(data)>LIMIT:
+        raise ValueError("Oversized")
+    return data.decode("utf-8-sig")
+
+
+def execute(root,tool,args):
+    files=catalog(root)
+    offset=args.get("offset",0)
+    if type(offset) is not int or not 0<=offset<=LIMIT:
+        raise ValueError("Offset")
+    if tool=="list_research" and args.keys()<={"prefix"}:
+        return {"files":[n for n in files if n.startswith(args.get("prefix","v").lower())]}
+    if tool=="read_script" and args.keys()<={"filename","offset"}:
+        path=files[args["filename"]]
+        if path.suffix==".py":
+            with path.open("rb") as f:
+                return page(read(f),offset)
+    if tool=="inspect_results" and args.keys()<={"archive","member","offset"}:
+        path=files[args["archive"]]
+        if path.suffix!=".zip":
+            raise ValueError("Archive")
+        member=args.get("member","")
+        with zipfile.ZipFile(path) as z:
+            names=[n for n in z.namelist() if n.lower().endswith((".json",".csv",".md"))
+                   and not n.startswith("/") and ".." not in n.split("/") and "\\" not in n and ":" not in n]
+            if not member:
+                return page("\n".join(sorted(names,key=lambda n:(n.count("/"),n))),offset)
+            if member in names and z.getinfo(member).file_size<=LIMIT:
+                with z.open(member) as f:
+                    return page(read(f),offset)
+    raise ValueError("Not permitted")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+
+def connect(base,key):
+    if not re.fullmatch(r"https://[a-z0-9-]+\.vercel\.app",base) or not re.fullmatch("[0-9a-f]{64}",key):
+        raise ValueError("Check the production Vercel URL and Worker secret")
+    opener=urllib.request.build_opener(NoRedirect())
+    def post(action,data=None):
+        req=urllib.request.Request(base+"/worker/"+action,json.dumps(data,ensure_ascii=False).encode(),
+                                   {"X-Worker-Key":key,"Content-Type":"application/json"})
+        with opener.open(req,timeout=12) as res:
+            return json.loads(res.read(200000))
+    return post
+
+
+def once(root,post):
+    job=post("poll")
+    if not job or job["until"]<=time.time():
+        return False
+    try:
+        result=execute(root,job["tool"],job["args"])
+        reply={"id":job["id"],"ok":True,"data":result}
+    except Exception:
+        reply={"id":job["id"],"ok":False}
+    post("result",reply)
+    return True
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("mode",choices=["run","pair","revoke","check"])
+    mode=parser.parse_args().mode
+    root=DEFAULT_ROOT
+    if mode=="check":
+        print("Eligible files:",len(catalog(root)))
+        return
+    post=connect(os.environ["KEVIN_URL"],os.environ.pop("KEVIN_SECRET"))
+    if mode=="pair":
+        print("One-time approval code (15 minutes). Only enter on your own Vercel site:")
+        print(post("pair")["pin"])
+        return
+    if mode=="revoke":
+        print("Revoked:",post("revoke")["revoked"])
+        return
+    print("Read-only Worker running; Ctrl+C stops polling.",flush=True)
+    stop=Path(os.environ["KEVIN_STOP"])
+    delay=12
+    while not stop.exists():
+        try:
+            worked=once(root,post)
+            delay=12
+            time.sleep(0.3 if worked else delay)
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            delay=min(delay*2,300)
+            print("Retry in",delay,"seconds. Status:",getattr(exc,"code","network/configuration"),flush=True)
+            for _ in range(delay):
+                if stop.exists():
+                    break
+                time.sleep(1)
+
+
+if __name__=="__main__":
+    main()

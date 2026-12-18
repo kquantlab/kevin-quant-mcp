@@ -1,0 +1,6 @@
+mcp==2.3.0
+cryptography==50.0.2
+python-multipart==0.0.32
+starlette==1.7.0
+fastapi==0.162.5
+httpx2==2.14.0

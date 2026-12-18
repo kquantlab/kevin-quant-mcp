@@ -1,0 +1,16 @@
+runs/
+__pycache__/
+.venv/
+tools/quick_cf.exe
+.env
+.env.*
+.vercel/
+tools/
+*.db
+*.sqlite*
+*.zip
+*.log
+*.pyc
+worker.json
+*.pem
+*.key
