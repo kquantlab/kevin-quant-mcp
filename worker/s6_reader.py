@@ -4,7 +4,17 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 
-DB=Path.home()/"Documents/backtest2/stock2/s6/database/research.db"
+# This local setting is not an MCP argument. Never fall back to the archived S6.
+import os
+
+def stock_root():
+    configured=os.environ.get("KEVIN_STOCK_ROOT")
+    root=Path(configured) if configured else Path(__file__).resolve().parents[2]/"kevin-quant-stock"
+    if not root.is_absolute():
+        raise ValueError("KEVIN_STOCK_ROOT must be an absolute directory")
+    return root
+
+DB=stock_root()/"database/research.db"
 TOOLS=frozenset("""system_status search_experiments get_experiment compare_experiments
 search_parameters get_research_history find_similar_experiments get_research_findings
 get_research_decisions get_trades get_equity_curve""".split())
@@ -57,7 +67,7 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     def details(rid):
         return {x["name"]:x["value"] for x in many("SELECT name,value FROM parameters WHERE run_id=? ORDER BY name LIMIT 100",(rid,))}
     if tool=="system_status":
-        return {"worker_version":"2.4.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
+        return {"project":"kevin-quant-stock","worker_version":"2.4.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
             **many("SELECT count(distinct experiment_id) experiments,count(*) revisions,max(indexed_utc) last_indexed_utc FROM experiments")[0]}
     if tool=="get_research_history":
         return page("SELECT e.experiment_id,e.revision,e.indexed_utc,e.fingerprint FROM experiments e ORDER BY e.run_id DESC")

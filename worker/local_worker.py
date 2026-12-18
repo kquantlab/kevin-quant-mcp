@@ -119,6 +119,7 @@ def main():
     root=DEFAULT_ROOT
     if mode=="check":
         print("Eligible files:",len(catalog(root)) if root.is_dir() else 0)
+        print("Local stock DB:",s6_reader.DB)
         print("S6:",s6_reader.read("system_status",{}))
         return
     post=connect(os.environ["KEVIN_URL"],os.environ.pop("KEVIN_SECRET"))
