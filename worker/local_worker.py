@@ -1,4 +1,4 @@
-"""V2.3 Windows worker. Only outbound HTTPS and three bounded file operations."""
+"""V2.4 Beta Windows worker. Legacy file operations plus local read-only S6 queries."""
 import argparse
 import json
 import os
@@ -8,6 +8,11 @@ import urllib.request
 import urllib.error
 import zipfile
 from pathlib import Path
+
+# Worker.ps1 uses python -I, which omits the script directory.
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import s6_reader
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -34,6 +39,8 @@ def read(stream):
 
 
 def execute(root,tool,args):
+    if tool in s6_reader.TOOLS:
+        return s6_reader.read(tool,args)
     files=catalog(root)
     offset=args.get("offset",0)
     if type(offset) is not int or not 0<=offset<=LIMIT:
@@ -82,9 +89,9 @@ def connect(base,key):
             except (ValueError,AttributeError):
                 error=""
             if isinstance(error,str) and re.fullmatch(r"redis_[a-z_0-9]{1,32}|unauthorized",error):
-                exc.reason=error
+                exc.msg=error
             else:
-                exc.reason="Check Vercel runtime logs"
+                exc.msg="Check Vercel runtime logs"
             raise
     return post
 
@@ -108,7 +115,8 @@ def main():
     mode=parser.parse_args().mode
     root=DEFAULT_ROOT
     if mode=="check":
-        print("Eligible files:",len(catalog(root)))
+        print("Eligible files:",len(catalog(root)) if root.is_dir() else 0)
+        print("S6:",s6_reader.read("system_status",{}))
         return
     post=connect(os.environ["KEVIN_URL"],os.environ.pop("KEVIN_SECRET"))
     if mode=="diagnose":

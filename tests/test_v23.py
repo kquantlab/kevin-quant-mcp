@@ -9,6 +9,7 @@ sys.path[:0]=[str(root/"cloud"),str(root/"worker")]
 from app import build
 from store import Store
 from local_worker import once,execute
+import s6_reader
 logging.disable(logging.CRITICAL)
 
 base="https://sample.vercel.app"
@@ -52,6 +53,7 @@ with new() as c:
     path=r.headers["location"].removeprefix(base)
     page=c.get(path)
     assert page.status_code==200 and page.headers["referrer-policy"]=="same-origin"
+    assert "S6 SQLite" in page.text
     pin=c.post("/worker/pair",headers=wh).json()["pin"]
     for origin in ("null","https://example.org",None):
         denied=c.post(path,data={"pin":pin},headers={"Origin":origin} if origin else {})
@@ -73,7 +75,7 @@ with new() as c:
     token=r.json()["access_token"]
     headers["Authorization"]="Bearer "+token
     tools=call("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"}
+    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     def use(name,**args):
         r=call("tools/call",dict(name=name,arguments=args))
@@ -85,7 +87,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==3
+    assert len(call("tools/list")["tools"])==14
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -118,6 +120,35 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
         assert "DEMO" in use("inspect_results",archive=name,member="manifest.json")["structuredContent"]["text"]
         assert use("read_script",filename="../v172a_demo.py")["isError"]
         assert use("inspect_results",archive=name,member="../other.csv")["isError"]
+        fake=Fake("https://sample.upstash.io","test",key,base)
+        active=result.json()["access_token"]
+        saved=c.portal.call(fake.get,"access",active)
+        old={**saved,"subject":"old_v23_session"}
+        c.portal.call(fake.put,"access",active,old,120)
+        c.portal.call(fake.put,"session","",old["subject"],120)
+        assert use("system_status")["isError"]
+        assert use("list_research",prefix="v172")["structuredContent"]["files"]==[name,"v172a_demo.py"]
+        c.portal.call(fake.put,"access",active,saved,120)
+        c.portal.call(fake.put,"session","",saved["subject"],120)
+        print("PASS V2.3 authorization cannot read S6, legacy files still available")
+        import os
+        if os.environ.get("S6_REAL_TEST")=="1":
+            for tool,args in {
+                "system_status":{}, "search_experiments":{"keyword":"E000"},
+                "get_experiment":{"experiment_id":"E000"},
+                "get_trades":{"experiment_id":"E000","limit":50},
+                "get_equity_curve":{"experiment_id":"E000","limit":50},
+                "get_research_history":{}, "search_parameters":{"keyword":"capital"},
+                "compare_experiments":{"experiment_ids":["E000","E9999999999"]},
+                **{t:dict(experiment_id="E000") for t in ("find_similar_experiments","get_research_findings","get_research_decisions")}
+            }.items():
+                result=use(tool,**args)["structuredContent"]
+                assert result.get("source")=="S6 SQLite" and result.get("tool")==tool, result.keys()
+                if tool=="compare_experiments": assert result["error"]=="EXPERIMENT_NOT_FOUND"
+                else: assert "error" not in result
+                if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
+                if tool in ("get_trades","get_equity_curve"): assert len(result["rows"])==(21 if tool=="get_trades" else 49)
+            print("PASS 11 S6 tools via MCP + simulated queue + local SQLite")
         assert use("start_v172",mode="quick")["isError"]
         print("PASS queue, files, ZIP, traversal rejection, no execution")
     finally:

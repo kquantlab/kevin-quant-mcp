@@ -49,17 +49,17 @@ class Owner:
             or set(params.scopes or [])-{SCOPE} or not CALLBACK.fullmatch(str(params.redirect_uri))):
             raise AuthorizeError(error="access_denied")
         key = secret()
-        await self.db.put("pending",key,[client.client_id,params.model_dump(mode="json")],600)
+        await self.db.put("pending24",key,[client.client_id,params.model_dump(mode="json")],600)
         return self.base+"/consent?request="+key
 
     async def consent(self, request):
         key = request.query_params.get("request","")
-        if not key or not await self.db.get("pending",key):
+        if not key or not await self.db.get("pending24",key):
             return deny()
         if request.method=="GET":
-            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V2.3</title>
+            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V2.4 Beta</title>
             <h2>授权 ChatGPT 只读访问美股研究</h2>
-            <p>可读取 V167A 至 V172A 源码与 ZIP 内报告。数据经 Vercel 和加密存储的 Redis 转发。</p>
+            <p>可读取 V167A 至 V172A 源码与 ZIP 内报告，以及 S6 SQLite 的实验参数、回测结果、交易、资金曲线、研究发现和决策。数据经 Vercel 和加密存储的 Redis 转发。</p>
             <p>访问令牌 2 小时，允许时按 90 天滚动续期。新授权会替换旧授权。</p>
             <p>请核对域名，只在自己发起的连接中输入 Pair 生成的临时码。不要输入永久密钥。</p>
             <form method=post><input name=pin type=password autocomplete=off required maxlength=64>
@@ -72,13 +72,13 @@ class Owner:
         generation = await self.db.get("pair",pin,take=True)
         if not generation or generation != await self.db.get("generation"):
             return deny()
-        entry = await self.db.get("pending",key,take=True)
+        entry = await self.db.get("pending24",key,take=True)
         if not entry:
             return deny()
         cid, raw = entry
         p = AuthorizationParams.model_validate(raw)
         code = AuthorizationCode(code=secret(),client_id=cid,scopes=[SCOPE],
-            expires_at=time.time()+90,resource=self.resource,subject=secret(),code_challenge=p.code_challenge,
+            expires_at=time.time()+90,resource=self.resource,subject="s6:"+secret(),code_challenge=p.code_challenge,
             redirect_uri=p.redirect_uri,redirect_uri_provided_explicitly=p.redirect_uri_provided_explicitly)
         await self.db.put("code",code.code,code.model_dump(mode="json"),90)
         await self.db.put("session","",code.subject,REFRESH+ACCESS)
