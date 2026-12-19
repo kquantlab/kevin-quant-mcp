@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from mcp.server.auth.middleware.auth_context import get_access_token
-from authorization import Owner, secret, MEMORY, SCOPE, FILES, RUN
+from authorization import Owner, secret, MEMORY, SCOPE, FILES, RUN, LAB
 from mcp.server.auth.routes import create_protected_resource_routes
 from store import Store, StorageError
 
@@ -25,7 +25,7 @@ def answer(data, status=200):
 
 def build(base, db, worker_secret):
     owner = Owner(base,db)
-    m = MCPServer("Kevin Quant Research V2.5",auth=owner.settings,auth_server_provider=owner)
+    m = MCPServer("Kevin Quant Research V4.0",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
         if len(json.dumps(args,ensure_ascii=False).encode())>(16000 if tool=="save_research_note" else 4096) or not 0<=args.get("offset",0)<=16000000:
@@ -43,6 +43,11 @@ def build(base, db, worker_secret):
             grant=FILES
         if tool in ("run_backtest","get_job_status","get_job_output","cancel_job"):
             grant=RUN
+        if tool.startswith("lab_"):
+            grant=LAB
+            if tool not in ("lab_history","lab_report") and not (
+                    RUN in token.scopes and MEMORY in token.scopes and sid.startswith("s6:notes:")):
+                raise ValueError("Approve backtest and memory")
         if grant and grant not in token.scopes:
             raise ValueError("Reconnect and approve "+grant)
         job_id = secret()
@@ -84,6 +89,8 @@ def build(base, db, worker_secret):
         result["backtest_authorized"]=bool(token and RUN in token.scopes)
         result["memory_append_authorized"]=bool(token and MEMORY in token.scopes
             and (token.subject or "").startswith("s6:notes:"))
+        result["lab_authorized"]=bool(token and LAB in token.scopes)
+        result["lab_write_authorized"]=result["lab_authorized"] and result["memory_append_authorized"] and result["backtest_authorized"]
         return result
 
     @m.tool(annotations=READ)
@@ -194,6 +201,31 @@ def build(base, db, worker_secret):
         """After user approval request cancellation of this worker's active E000 job only."""
         return await submit("cancel_job",job_id=job_id)
 
+    @m.tool(annotations=READ)
+    async def lab_history(experiment_id:str="")->dict:
+        """Read the 30 latest V4 research revisions and job states."""
+        return await submit("lab_history",experiment_id=experiment_id)
+
+    @m.tool(annotations=READ)
+    async def lab_report(experiment_id:str,revision:int=0,section:str="summary",offset:int=0)->dict:
+        """Read V4 summary including research memory, groups, evidence or trades (20 per page). Revision zero selects latest."""
+        return await submit("lab_report",experiment_id=experiment_id,revision=revision,section=section,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
+    async def lab_start(plans:list[dict],request_id:str,policy:str="all")->dict:
+        """With approval queue 1-3 plans. Each has experiment_id E001 or higher and integer exposure_pct. Zero attributes E000, 10-95 runs an offline variant for E002+. Use a unique stable request_id of 8-64 letters, digits, underscores or hyphens. Stop on failure. Optional policy stop_on_dominance stops after both profit and drawdown improve against E000. Maximum 12 plans per rolling day."""
+        return await submit("lab_start",plans=plans,request_id=request_id,policy=policy)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=True,idempotentHint=True,openWorldHint=False))
+    async def lab_cancel(batch:str)->dict:
+        """With approval stop this local V4 batch including remaining jobs."""
+        return await submit("lab_cancel",batch=batch)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
+    async def lab_restore(experiment_id:str,revision:int,request_id:str)->dict:
+        """With approval rerun a completed plan as a new immutable revision. Does not delete old runs."""
+        return await submit("lab_restore",experiment_id=experiment_id,revision=revision,request_id=request_id)
+
     async def worker(request):
         if not hmac.compare_digest(request.headers.get("x-worker-key","").encode(),worker_secret.encode()):
             return answer({"error":"unauthorized"},401)
@@ -244,12 +276,12 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"2.5","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"4.0","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     # Discovery includes optional append access. Only read is mandatory for MCP.
     doc=create_protected_resource_routes(resource_url=owner.settings.resource_server_url,
-        authorization_servers=[owner.settings.issuer_url],scopes_supported=[SCOPE,MEMORY,FILES,RUN])[0]
+        authorization_servers=[owner.settings.issuer_url],scopes_supported=[SCOPE,MEMORY,FILES,RUN,LAB])[0]
     app.routes.insert(0,doc)
     app.add_route("/.well-known/oauth-protected-resource",doc.endpoint,methods=["GET"])
     app.add_route("/consent",owner.consent,methods=["GET","POST"])

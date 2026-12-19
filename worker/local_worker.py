@@ -1,4 +1,4 @@
-"""V2.5 Windows worker. Read-only research and separately approved note append."""
+"""V4.0 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -15,7 +15,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import s6_reader
 import research_memory
 import project_files
-import backtest_jobs
+import backtest_jobs, lab
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -42,6 +42,9 @@ def read(stream):
 
 
 def execute(root,tool,args,*,note_grant=False,grant=None):
+    if tool in lab.READ|lab.WRITE:
+        if grant!="research.lab":raise ValueError("Consent required")
+        return lab.dispatch(tool,**args)
     if tool in project_files.TOOLS and grant=="research.files":
         return project_files.dispatch(root,tool,**args)
     if tool in backtest_jobs.TOOLS and grant=="research.backtest":
@@ -142,7 +145,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V2.5 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.0 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():

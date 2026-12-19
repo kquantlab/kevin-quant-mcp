@@ -9,10 +9,10 @@ sys.path[:0]=[str(root/"cloud"),str(root/"worker")]
 from app import build
 from store import Store
 from local_worker import once,execute
-import s6_reader, project_files, backtest_jobs
+import lab, s6_reader, project_files, backtest_jobs
 import os,sqlite3
 write_mode=os.environ.get('TEST_MEMORY')=='1'
-scope="research.read research.memory research.files research.backtest" if write_mode else "research.read"
+scope="research.read research.memory research.files research.backtest research.lab" if write_mode else "research.read"
 logging.disable(logging.CRITICAL)
 
 base="https://sample.vercel.app"
@@ -66,7 +66,7 @@ with new() as c:
         assert denied.status_code==403
     assert pin
     def approve(pin):
-        return c.post(path,data={"pin":pin,"memory":"yes","files":"yes","backtest":"yes"},headers={"Origin":base})
+        return c.post(path,data={"pin":pin,"memory":"yes","files":"yes","backtest":"yes","lab":"yes"},headers={"Origin":base})
     assert approve("wrong").status_code==403
     r=approve(pin)
     assert r.status_code==303,r.text
@@ -81,8 +81,8 @@ with new() as c:
     token=r.json()["access_token"]
     headers["Authorization"]="Bearer "+token
     tools=call("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | project_files.TOOLS | backtest_jobs.TOOLS | {"save_research_note","get_research_memory"}
-    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}=={"save_research_note","run_backtest","cancel_job"}
+    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | project_files.TOOLS | lab.READ | lab.WRITE | backtest_jobs.TOOLS | {"save_research_note","get_research_memory"}
+    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}==lab.WRITE | {"save_research_note","run_backtest","cancel_job"}
     def use(name,**args):
         r=call("tools/call",dict(name=name,arguments=args))
         if r.get("isError") or "structuredContent" in r:
@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==24
+    assert len(call("tools/list")["tools"])==29
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -156,7 +156,34 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
                 if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
                 if tool in ("get_trades","get_equity_curve"): assert len(result["rows"])==(21 if tool=="get_trades" else 49)
             print("PASS 11 S6 tools via MCP + simulated queue + local SQLite")
+        if not write_mode:
+            assert use("lab_history")["isError"]
         if write_mode:
+            if os.environ.get("LAB_TEST")=="1":
+                import shutil
+                live=s6_reader.DB
+                trial=directory/"trial40"
+                lab.jobs.snapshot(live.parents[1],trial,threading.Event())
+                shutil.copytree(live.parents[1]/lab.a.RESULT,trial/lab.a.RESULT)
+                s6_reader.DB=trial/"database/research.db"
+                s6_reader.DB.parent.mkdir()
+                with sqlite3.connect(s6_reader.DB) as cp:
+                    sqlite3.connect(live.as_uri()+"?mode=ro",uri=True).backup(cp)
+                cp.close()
+                assert use("system_status")["structuredContent"]["lab_write_authorized"]
+                plan=[dict(experiment_id="E001",exposure_pct=0)]
+                res=use("lab_start",plans=plan,request_id="MCP_LAB_TEST")["structuredContent"]
+                for i in range(60):
+                    r=use("lab_report",experiment_id="E001")["structuredContent"]
+                    if r["state"]=="completed":break
+                    time.sleep(.2)
+                assert r["stats"]["losses"]==20,r
+                assert use("lab_start",plans=plan,request_id="MCP_LAB_TEST")["structuredContent"]["duplicate"]
+                assert use("lab_history")["structuredContent"]["rows"]
+                assert use("lab_cancel",batch=res["batch"])["structuredContent"]["status"]=="inactive"
+                assert use("lab_restore",experiment_id="E001",revision=999,request_id="BAD_RESTORE")["structuredContent"]["error"]=="NOT_FOUND"
+                s6_reader.DB=live
+                print("PASS MCP V4 lab E001")
             assert use("find_files",project="s5",keyword="demo")["structuredContent"]["total"]==2
             assert use("get_file_hash",project="s5",path="v172a_demo.py")["structuredContent"]["sha256"]==hashlib.sha256(b"demo secret").hexdigest()
             assert use("get_job_status",job_id="0"*32)["structuredContent"]["error"]=="JOB_NOT_FOUND"
