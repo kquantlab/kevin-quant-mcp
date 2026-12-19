@@ -9,10 +9,10 @@ sys.path[:0]=[str(root/"cloud"),str(root/"worker")]
 from app import build
 from store import Store
 from local_worker import once,execute
-import s6_reader
+import s6_reader, project_files, backtest_jobs
 import os,sqlite3
 write_mode=os.environ.get('TEST_MEMORY')=='1'
-scope="research.read research.memory" if write_mode else "research.read"
+scope="research.read research.memory research.files research.backtest" if write_mode else "research.read"
 logging.disable(logging.CRITICAL)
 
 base="https://sample.vercel.app"
@@ -66,7 +66,7 @@ with new() as c:
         assert denied.status_code==403
     assert pin
     def approve(pin):
-        return c.post(path,data={"pin":pin,"memory":"yes"},headers={"Origin":base})
+        return c.post(path,data={"pin":pin,"memory":"yes","files":"yes","backtest":"yes"},headers={"Origin":base})
     assert approve("wrong").status_code==403
     r=approve(pin)
     assert r.status_code==303,r.text
@@ -81,8 +81,8 @@ with new() as c:
     token=r.json()["access_token"]
     headers["Authorization"]="Bearer "+token
     tools=call("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | {"save_research_note","get_research_memory"}
-    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}=={"save_research_note"}
+    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | project_files.TOOLS | backtest_jobs.TOOLS | {"save_research_note","get_research_memory"}
+    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}=={"save_research_note","run_backtest","cancel_job"}
     def use(name,**args):
         r=call("tools/call",dict(name=name,arguments=args))
         if r.get("isError") or "structuredContent" in r:
@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==16
+    assert len(call("tools/list")["tools"])==24
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -134,8 +134,8 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
         c.portal.call(fake.put,"session","",old["subject"],120)
         assert use("system_status")["isError"]
         assert use("list_research",prefix="v172")["structuredContent"]["files"]==[name,"v172a_demo.py"]
-        c.portal.call(fake.put,"access",active,saved,120)
-        c.portal.call(fake.put,"session","",saved["subject"],120)
+        c.portal.call(fake.put,"access",active,saved,7200)
+        c.portal.call(fake.put,"session","",saved["subject"],7200)
         print("PASS V2.3 authorization cannot read S6, legacy files still available")
         import os
         if os.environ.get("S6_REAL_TEST")=="1":
@@ -156,6 +156,51 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
                 if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
                 if tool in ("get_trades","get_equity_curve"): assert len(result["rows"])==(21 if tool=="get_trades" else 49)
             print("PASS 11 S6 tools via MCP + simulated queue + local SQLite")
+        if write_mode:
+            assert use("find_files",project="s5",keyword="demo")["structuredContent"]["total"]==2
+            assert use("get_file_hash",project="s5",path="v172a_demo.py")["structuredContent"]["sha256"]==hashlib.sha256(b"demo secret").hexdigest()
+            assert use("get_job_status",job_id="0"*32)["structuredContent"]["error"]=="JOB_NOT_FOUND"
+            assert use("run_backtest",experiment_id="invalid",request_id="deny_bad")["isError"]
+            if os.environ.get("E000_MCP_TEST")=="1":
+                import time
+                def request(n,**args):
+                    out=use(n,**args)
+                    assert "structuredContent" in out, out
+                    return out["structuredContent"]
+                assert request("inspect_project")["total"]>=2
+                assert request("list_directory",path="results/E000")["rows"]
+                path=request("find_files",keyword="candidate_v112_trades.csv",path="results/E000")["rows"][0]["path"]
+                expected="5224ebac2332f130af16592a469712a8ba48f6131f4c2790ad8e8886110a3463"
+                assert request("get_file_hash",path=path,expected=expected)["matches"]
+                assert use("get_file_hash",path="../database/research.db")["isError"]
+                assert use("list_directory",path="database")["isError"]
+                print("PASS project listing, search, SHA-256 match, traversal and DB rejection",flush=True)
+                backtest_jobs.HOME=directory/"test_jobs"
+                # The web test environment may not contain the desktop Python packages.
+                from unittest.mock import patch
+                with patch.object(sys,"executable",os.environ.get("TEST_DESKTOP_PYTHON",sys.executable)):
+                    for cancel in [True,False]:
+                        args={"request_id":secrets.token_hex(12)}
+                        job=request("run_backtest",**args)["job_id"]
+                        assert request("run_backtest",**args)["job_id"]==job
+                        for attempt in range(180):
+                            state=request("get_job_status",job_id=job)["status"]
+                            if state not in ("preparing","running"): break
+                            if cancel and state=="running":
+                                request("cancel_job",job_id=job)
+
+                                time.sleep(1)
+                            else:time.sleep(2)
+                        result=request("get_job_output",job_id=job)
+                        if cancel:
+                            assert state=="cancelled",result
+                            print("PASS running process cancelled",flush=True)
+                        else:
+                            assert state=="completed" and result["matched"]==17 and result["tail"],result
+                            print("PASS MCP replay 17/17",result["summary"]["final_wealth"],flush=True)
+        else:
+            assert use("find_files",keyword="demo")["isError"]
+            assert use("run_backtest",request_id="deny_old")["isError"]
         original=s6_reader.DB
         try:
             s6_reader.DB=directory/"synthetic.db"

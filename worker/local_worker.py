@@ -1,4 +1,4 @@
-"""V2.4.1 Windows worker. Read-only research and separately approved note append."""
+"""V2.5 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -14,6 +14,8 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import s6_reader
 import research_memory
+import project_files
+import backtest_jobs
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -39,7 +41,13 @@ def read(stream):
     return data.decode("utf-8-sig")
 
 
-def execute(root,tool,args,*,note_grant=False):
+def execute(root,tool,args,*,note_grant=False,grant=None):
+    if tool in project_files.TOOLS and grant=="research.files":
+        return project_files.dispatch(root,tool,**args)
+    if tool in backtest_jobs.TOOLS and grant=="research.backtest":
+        return backtest_jobs.dispatch(tool,**args)
+    if tool in project_files.TOOLS or tool in backtest_jobs.TOOLS:
+        raise ValueError("Permission denied")
     if tool in (research_memory.READ,research_memory.SAVE):
         return research_memory.dispatch(tool,args,note_grant)
     if tool in s6_reader.TOOLS:
@@ -104,7 +112,7 @@ def once(root,post):
     if not job or job["until"]<=time.time():
         return False
     try:
-        result=execute(root,job["tool"],job["args"],note_grant=job.get("note_grant",False))
+        result=execute(root,job["tool"],job["args"],note_grant=job.get("note_grant",False),grant=job.get("grant"))
         reply={"id":job["id"],"ok":True,"data":result}
     except Exception:
         reply={"id":job["id"],"ok":False}
@@ -134,7 +142,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V2.4.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V2.5 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():
