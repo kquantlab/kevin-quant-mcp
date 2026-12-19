@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==29
+    assert len(call("tools/list")["tools"])==34
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -150,7 +150,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             }.items():
                 result=use(tool,**args)["structuredContent"]
                 assert result.get("source")=="S6 SQLite" and result.get("tool")==tool, result.keys()
-                if tool=="system_status": assert result["memory_append_authorized"]==write_mode
+                if tool=="system_status": assert result["memory_append_authorized"]==write_mode and result["worker_version"]=="4.1"
                 if tool=="compare_experiments": assert result["error"]=="EXPERIMENT_NOT_FOUND"
                 else: assert "error" not in result
                 if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
@@ -158,6 +158,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             print("PASS 11 S6 tools via MCP + simulated queue + local SQLite")
         if not write_mode:
             assert use("lab_history")["isError"]
+            assert use("lab_matrix",plans=[],request_id="TEST_DENY")["isError"]
         if write_mode:
             if os.environ.get("LAB_TEST")=="1":
                 import shutil
@@ -169,6 +170,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
                 s6_reader.DB.parent.mkdir()
                 with sqlite3.connect(s6_reader.DB) as cp:
                     sqlite3.connect(live.as_uri()+"?mode=ro",uri=True).backup(cp)
+                cp.execute("DROP TABLE IF EXISTS lab_runs") # disposable fixture only
                 cp.close()
                 assert use("system_status")["structuredContent"]["lab_write_authorized"]
                 plan=[dict(experiment_id="E001",exposure_pct=0)]
@@ -183,7 +185,13 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
                 assert use("lab_cancel",batch=res["batch"])["structuredContent"]["status"]=="inactive"
                 assert use("lab_restore",experiment_id="E001",revision=999,request_id="BAD_RESTORE")["structuredContent"]["error"]=="NOT_FOUND"
                 s6_reader.DB=live
-                print("PASS MCP V4 lab E001")
+                assert use("lab_capabilities")["structuredContent"]["version"]=="4.1"
+                assert use("lab_matrix",plans=[],request_id="DENY_INVALID")["isError"]
+                if os.environ.get("S6_REAL_TEST")=="1":
+                    assert use("lab_compare",experiment_ids=["E000","E003","E004"])["structuredContent"]["rows"]
+                assert use("lab_validate",plans=[dict(experiment_id="E980",start="2021-01-04",end="2025-12-31",capital=12500,exposure_pct=95)])["structuredContent"]["valid"]
+                assert use("lab_data_coverage",start="2021-01-04",end="2025-12-31")["structuredContent"]["sessions"]==1255
+                print("PASS MCP V4.1 lab E001 and history tools")
             assert use("find_files",project="s5",keyword="demo")["structuredContent"]["total"]==2
             assert use("get_file_hash",project="s5",path="v172a_demo.py")["structuredContent"]["sha256"]==hashlib.sha256(b"demo secret").hexdigest()
             assert use("get_job_status",job_id="0"*32)["structuredContent"]["error"]=="JOB_NOT_FOUND"

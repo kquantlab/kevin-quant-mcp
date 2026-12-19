@@ -23,11 +23,12 @@ def snapshot(root,stage,cancel):
             raise ValueError("unsafe input")
         data=src.read_bytes()
         h.update(rel.as_posix().encode()+b'\0'+hashlib.sha256(data).digest())
+        if stage is None:continue
         dest=stage/rel
         dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_bytes(data)
     if h.hexdigest()!=PIN:raise ValueError("input mismatch")
-    (stage/"logs").mkdir()
+    if stage is not None:(stage/"logs").mkdir()
 
 def update(folder,status,**extra):
     with LOCK:

@@ -36,7 +36,7 @@ def term(x):
     require(isinstance(x,str) and len(x)<=100 and '\x00' not in x)
     return x.strip()
 
-def read(tool,args):
+def read(tool,args,include_lab=False):
     require(tool in TOOLS and type(args) is dict)
     if not DB.is_file() or DB.is_symlink():
         return {"error":"S6_DATABASE_UNAVAILABLE"}
@@ -46,7 +46,10 @@ def read(tool,args):
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
-            result=query(db,tool,**args)
+            if include_lab and tool in ("system_status","search_experiments","get_experiment") and db.execute("SELECT 1 FROM sqlite_master WHERE name='lab_runs'").fetchone():
+                result=combined(db,tool,args)
+            else:
+                result=query(db,tool,**args)
             require(len(json.dumps(result,ensure_ascii=False).encode())<140000)
             return {"source":"S6 SQLite","tool":tool,**result}
     except sqlite3.Error:
@@ -67,7 +70,7 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     def details(rid):
         return {x["name"]:x["value"] for x in many("SELECT name,value FROM parameters WHERE run_id=? ORDER BY name LIMIT 100",(rid,))}
     if tool=="system_status":
-        return {"project":"kevin-quant-stock","worker_version":"4.0","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
+        return {"project":"kevin-quant-stock","worker_version":"4.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
             **many("SELECT count(distinct experiment_id) experiments,count(*) revisions,max(indexed_utc) last_indexed_utc FROM experiments")[0]}
     if tool=="get_research_history":
         return page("SELECT e.experiment_id,e.revision,e.indexed_utc,e.fingerprint FROM experiments e ORDER BY e.run_id DESC")
@@ -130,3 +133,35 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
             else "date,strategy_equity,cash,invested_value,positions,drawdown,risk_state FROM equity_curve")
     return {**meta,"curve":curve,"drawdown_unit":"fraction",
         **page("SELECT "+source+" WHERE run_id=? AND date BETWEEN ? AND ? ORDER BY date,line_no",bounds)}
+
+
+def combined(db,tool,args):
+    if tool=="system_status":
+        result=query(db,tool,**args)
+        counts=db.execute("SELECT count(distinct experiment_id),count(*) FROM lab_runs WHERE state='completed'").fetchone()
+        return dict(result,lab_experiments=counts[0],lab_revisions=counts[1],indexed_total=result["experiments"]+counts[0])
+    if tool=="get_experiment":
+        result=query(db,tool,**args)
+        if result.get("error")!="EXPERIMENT_NOT_FOUND":return result
+        rev=args.get("revision",0)
+        r=db.execute("SELECT * FROM lab_runs WHERE state='completed' AND experiment_id=? AND (?=0 OR revision=?) ORDER BY revision DESC LIMIT 1",(args["experiment_id"],rev,rev)).fetchone()
+        if not r:return result
+        report=json.loads(r["result"])
+        return dict(index="lab",summary=dict(experiment_id=r["experiment_id"],revision=r["revision"],**report["metrics"]),parameters=json.loads(r["spec"]),memory=report["memory"])
+    offset=args.get("offset",0)
+    limit=args.get("limit",20)
+    key=term(args.get("keyword",""))
+    number(offset)
+    number(limit,1,50)
+    native=query(db,tool,keyword=key,limit=50)
+    rows=native["rows"]
+    while native["next_offset"] is not None:
+        native=query(db,tool,keyword=key,limit=50,offset=native["next_offset"])
+        rows.extend(native["rows"])
+    for r in db.execute("SELECT experiment_id,revision,created,spec,json_extract(result,'$.metrics') AS metrics FROM lab_runs WHERE state='completed' AND instr(lower(experiment_id||' '||spec),lower(?)) ORDER BY rowid DESC",(key,)):
+        spec=json.loads(r["spec"])
+        metrics=json.loads(r["metrics"])
+        rows.append(dict(index="lab",experiment_id=r["experiment_id"],revision=r["revision"],indexed_utc=r["created"],
+                         actual_start=spec.get("start","2026-09-21"),actual_end=spec.get("end","2026-11-27"),
+                         final_wealth=metrics["final_wealth"],total_return_pct=metrics["total_return_pct"]))
+    return dict(rows=rows[offset:offset+limit],next_offset=offset+limit if len(rows)>offset+limit else None)

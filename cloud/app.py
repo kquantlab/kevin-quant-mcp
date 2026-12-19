@@ -25,7 +25,7 @@ def answer(data, status=200):
 
 def build(base, db, worker_secret):
     owner = Owner(base,db)
-    m = MCPServer("Kevin Quant Research V4.0",auth=owner.settings,auth_server_provider=owner)
+    m = MCPServer("Kevin Quant Research V4.1",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
         if len(json.dumps(args,ensure_ascii=False).encode())>(16000 if tool=="save_research_note" else 4096) or not 0<=args.get("offset",0)<=16000000:
@@ -43,9 +43,11 @@ def build(base, db, worker_secret):
             grant=FILES
         if tool in ("run_backtest","get_job_status","get_job_output","cancel_job"):
             grant=RUN
+        if tool in ("search_experiments","get_experiment","system_status") and LAB in token.scopes:
+            grant=LAB
         if tool.startswith("lab_"):
             grant=LAB
-            if tool not in ("lab_history","lab_report") and not (
+            if tool in ("lab_start","lab_cancel","lab_restore","lab_matrix") and not (
                     RUN in token.scopes and MEMORY in token.scopes and sid.startswith("s6:notes:")):
                 raise ValueError("Approve backtest and memory")
         if grant and grant not in token.scopes:
@@ -208,12 +210,12 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_report(experiment_id:str,revision:int=0,section:str="summary",offset:int=0)->dict:
-        """Read V4 summary including research memory, groups, evidence or trades (20 per page). Revision zero selects latest."""
+        """Read V4 summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
         return await submit("lab_report",experiment_id=experiment_id,revision=revision,section=section,offset=offset)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
     async def lab_start(plans:list[dict],request_id:str,policy:str="all")->dict:
-        """With approval queue 1-3 plans. Each has experiment_id E001 or higher and integer exposure_pct. Zero attributes E000, 10-95 runs an offline variant for E002+. Use a unique stable request_id of 8-64 letters, digits, underscores or hyphens. Stop on failure. Optional policy stop_on_dominance stops after both profit and drawdown improve against E000. Maximum 12 plans per rolling day."""
+        """With approval queue 1-3 plans. Each has experiment_id and integer exposure_pct, optional ISO start/end and integer capital. Defaults 2026-09-21 to 2026-11-27 and 2300. New windows require 95% first. Zero attributes E000, 10-95 runs an offline variant for E002+. Use a unique stable request_id of 8-64 letters, digits, underscores or hyphens. Stop on failure. Optional policy stop_on_dominance stops after both profit and drawdown improve against the same-window control. Maximum 12 plans per rolling day."""
         return await submit("lab_start",plans=plans,request_id=request_id,policy=policy)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=True,idempotentHint=True,openWorldHint=False))
@@ -225,6 +227,31 @@ def build(base, db, worker_secret):
     async def lab_restore(experiment_id:str,revision:int,request_id:str)->dict:
         """With approval rerun a completed plan as a new immutable revision. Does not delete old runs."""
         return await submit("lab_restore",experiment_id=experiment_id,revision=revision,request_id=request_id)
+
+    @m.tool(annotations=READ)
+    async def lab_capabilities()->dict:
+        """Show offline V5 parameters, calendar boundaries, budget and batch limits."""
+        return await submit("lab_capabilities")
+
+    @m.tool(annotations=READ)
+    async def lab_validate(plans:list[dict])->dict:
+        """Read-only preflight of up to 12 plans. Check pinned engine, cache, E000, dates, capital, duplicate IDs and budget. Never queues work."""
+        return await submit("lab_validate",plans=plans)
+
+    @m.tool(annotations=READ)
+    async def lab_compare(experiment_ids:list[str])->dict:
+        """Compare 2-12 IDs including E000 and completed Lab IDs using same-window 95% controls. Winner threshold 50% net trade return."""
+        return await submit("lab_compare",experiment_ids=experiment_ids)
+
+    @m.tool(annotations=READ)
+    async def lab_data_coverage(start:str,end:str,offset:int=0)->dict:
+        """Check cache gaps by symbol against QQQ sessions, inclusive YYYY-MM-DD. No downloads or runs."""
+        return await submit("lab_data_coverage",start_date=start,end=end,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
+    async def lab_matrix(plans:list[dict],request_id:str)->dict:
+        """Only after explicit approval submit 1-12 sequential plans with experiment_id, exposure_pct, start, end, capital. Include 95% first per new window. Stable request_id, all policy, stop on error. Check lab_validate first."""
+        return await submit("lab_matrix",plans=plans,request_id=request_id)
 
     async def worker(request):
         if not hmac.compare_digest(request.headers.get("x-worker-key","").encode(),worker_secret.encode()):
@@ -276,7 +303,7 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"4.0","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"4.1","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     # Discovery includes optional append access. Only read is mandatory for MCP.

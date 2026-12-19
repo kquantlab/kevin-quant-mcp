@@ -1,4 +1,4 @@
-"""V4.0 Windows worker. Read-only research and separately approved note append."""
+"""V4.1 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -54,7 +54,7 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
     if tool in (research_memory.READ,research_memory.SAVE):
         return research_memory.dispatch(tool,args,note_grant)
     if tool in s6_reader.TOOLS:
-        return s6_reader.read(tool,args)
+        return s6_reader.read(tool,args,include_lab=grant=="research.lab")
     files=catalog(root)
     offset=args.get("offset",0)
     if type(offset) is not int or not 0<=offset<=LIMIT:
@@ -145,7 +145,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.0 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():

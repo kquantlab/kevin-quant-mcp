@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
     lab.s6_reader.DB.parent.mkdir()
     with closing(sqlite3.connect(live.as_uri()+"?mode=ro",uri=True)) as src,closing(sqlite3.connect(lab.s6_reader.DB)) as dest:
         src.backup(dest)
+        dest.execute("DROP TABLE IF EXISTS lab_runs") # disposable fixture only
         before=old(dest)
     denied(lambda:local_worker.execute(root,"lab_start",{},grant="research.backtest"))
     for bad in [plan(0),plan(1,95),plan(2,96),plan(2,True),plan(2,"exec"),dict(plan(3),path="../"),dict(experiment_id="../E001",exposure_pct=0)]:
@@ -64,9 +65,9 @@ with tempfile.TemporaryDirectory() as tmp:
     lab.dispatch("lab_cancel",batch=b["batch"])
     wait("E004","cancelled")
     (root/a.RESULT/"candidate_v112_trades.csv").write_bytes(b"tamper")
-    lab.start([plan(5),plan(6)],"MISMATCH_TEST")
-    wait("E005","failed")
-    wait("E006","blocked")
+    lab.start([plan(85),plan(86)],"MISMATCH_TEST")
+    wait("E085","failed")
+    wait("E086","blocked")
     with closing(lab.db()) as c:
         assert c.execute("pragma integrity_check").fetchone()[0]=="ok"
         assert old(c)==before

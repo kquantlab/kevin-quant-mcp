@@ -66,12 +66,12 @@ class Owner:
             option=('<label><input type=checkbox name=memory value=yes>允许追加 S6 研究笔记，包括结论、失败原因、后续计划与证据。不能修改回测或删除记录。</label><br>'
                     if requested else "")
             for scope,name,desc in [(FILES,"files","允许列出和校验 Stock 与 S5 指定研究目录的文件名和 SHA-256"),
-                                    (LAB,"lab","允许查询实验、生成受限代码、离线回测与归因、追加实验记忆、创建本地 Git 版本及取消批次。写操作须同时勾选回测和记忆。"),
+                                    (LAB,"lab","允许查询实验、批量提交最多 12 个指定日期和本金的实验、生成受限代码、离线回测与归因、追加实验记忆、创建本地 Git 版本及取消批次。写操作须同时勾选回测和记忆。"),
                                     (RUN,"backtest","允许启动、查看和取消本机冻结 E000 回测，读取任务日志及汇总")]:
                 if scope in (pending[1].get("scopes") or []):
                     option+=f'<label><input type=checkbox name={name} value=yes>{desc}</label><br>'
             option+="<p>不勾选新增权限时只开放原有查询。请按需勾选。</p>"
-            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V4.0</title>
+            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V4.1</title>
             <h2>授权 ChatGPT 访问美股研究</h2>
             <p>可读取 V167A 至 V172A 源码与 ZIP 内报告，以及 S6 SQLite 的实验参数、回测结果、交易、资金曲线、研究发现和决策。数据经 Vercel 和加密存储的 Redis 转发。</p>
             <p>访问令牌 2 小时，允许时按 90 天滚动续期。新授权会替换旧授权。</p>
