@@ -217,7 +217,15 @@ def start(plans,request_id,restore=0,policy="all",matrix=False):
         return dict(batch=key,rows=list(map(public,rows)))
 
 def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=None,request_id="",batch="",policy="all",start_date=None,end=None,experiment_ids=None):
-    if tool in EXTRA:return lab41.read(tool,plans,start_date,end,experiment_ids,offset)
+    if tool=="lab_report":
+        import report_reader as rr
+        fields=dict(experiment_id=experiment_id,revision=revision,section=section)
+        return rr.guard(lambda:rr.report(experiment_id,revision,section,offset),fields)
+    if tool in EXTRA:
+        import report_reader as rr
+        if tool=="lab_validate":
+            return rr.guard(lambda:lab41.read(tool,plans,start_date,end,experiment_ids,offset),{})
+        return lab41.read(tool,plans,start_date,end,experiment_ids,offset)
     if tool=="lab_matrix":return start(plans,request_id,matrix=True)
     if tool=="lab_start":return start(plans,request_id,policy=policy)
     if tool=="lab_cancel":
@@ -235,18 +243,4 @@ def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=N
     if tool=="lab_restore":
         if revision<1 or r["state"]!="completed":raise ValueError()
         return start([{k:v for k,v in json.loads(r["spec"]).items() if k not in ("restore","policy")}],request_id,revision)
-    data=public(r)
-    if r["result"]:
-        report=json.loads(r["result"])
-        if section=="summary":data.update({k:report[k] for k in ("metrics","stats","baseline","delta","memory","baseline_id","baseline_revision") if k in report})
-        elif section=="trades" and offset>=0:data["trades"]=report["trades"][offset:offset+20]
-        elif section=="groups":
-            data["groups"]={k:v[offset:offset+100] for k,v in report["groups"].items()}
-            data["next_offset"]=offset+100 if any(len(v)>offset+100 for v in report["groups"].values()) else None
-        elif section in ("monthly","winners","skips") and section in report:
-            data[section]=report[section][offset:offset+50]
-            data["next_offset"]=offset+50 if len(report[section])>offset+50 else None
-        elif section in ("annual","evidence") and section in report:data[section]=report[section]
-        else:raise ValueError()
-    return data
-
+    raise ValueError("unsupported action")

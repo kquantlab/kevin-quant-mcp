@@ -25,7 +25,7 @@ def answer(data, status=200):
 
 def build(base, db, worker_secret):
     owner = Owner(base,db)
-    m = MCPServer("Kevin Quant Research V4.1",auth=owner.settings,auth_server_provider=owner)
+    m = MCPServer("Kevin Quant Research V4.1.1",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
         if len(json.dumps(args,ensure_ascii=False).encode())>(16000 if tool=="save_research_note" else 4096) or not 0<=args.get("offset",0)<=16000000:
@@ -43,7 +43,7 @@ def build(base, db, worker_secret):
             grant=FILES
         if tool in ("run_backtest","get_job_status","get_job_output","cancel_job"):
             grant=RUN
-        if tool in ("search_experiments","get_experiment","system_status") and LAB in token.scopes:
+        if tool in ("search_experiments","get_experiment","get_equity_curve","system_status") and LAB in token.scopes:
             grant=LAB
         if tool.startswith("lab_"):
             grant=LAB
@@ -142,7 +142,7 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def get_equity_curve(experiment_id:str,revision:int=0,curve:str="h30",start:str="",end:str="",offset:int=0,limit:int=20)->dict:
-        """Read S6 h30 or strategy daily equity by inclusive ISO dates. Follow next_offset, limit 1 to 50. Drawdown is a fraction."""
+        """Read S6 or authorized Lab h30 or strategy daily equity by inclusive ISO dates. Follow next_offset, limit 1 to 50. Drawdown is a fraction."""
         return await submit("get_equity_curve",experiment_id=experiment_id,revision=revision,curve=curve,start=start,end=end,offset=offset,limit=limit)
 
     @m.tool(annotations=READ)
@@ -210,7 +210,7 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_report(experiment_id:str,revision:int=0,section:str="summary",offset:int=0)->dict:
-        """Read V4 summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
+        """Read V4.1.1 verified H30 annual/monthly periods (USD, percentage points, prior close, local drawdown, cash excludes reserve), summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
         return await submit("lab_report",experiment_id=experiment_id,revision=revision,section=section,offset=offset)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
@@ -235,7 +235,7 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_validate(plans:list[dict])->dict:
-        """Read-only preflight of up to 12 plans. Check pinned engine, cache, E000, dates, capital, duplicate IDs and budget. Never queues work."""
+        """Read-only preflight of up to 12 plans. Check pinned engine, cache, E000, dates, capital, duplicate IDs and rolling budget. Returns valid=false and BUDGET_EXCEEDED with remaining quota when full. Never queues work."""
         return await submit("lab_validate",plans=plans)
 
     @m.tool(annotations=READ)
@@ -303,7 +303,7 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"4.1","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"4.1.1","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     # Discovery includes optional append access. Only read is mandatory for MCP.

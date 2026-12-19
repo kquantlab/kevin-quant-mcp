@@ -46,7 +46,10 @@ def read(tool,args,include_lab=False):
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
-            if include_lab and tool in ("system_status","search_experiments","get_experiment") and db.execute("SELECT 1 FROM sqlite_master WHERE name='lab_runs'").fetchone():
+            if tool=="get_equity_curve":
+                import report_reader as rr
+                result=rr.guard(lambda:rr.curve(db,args,include_lab),args)
+            elif include_lab and tool in ("system_status","search_experiments","get_experiment") and db.execute("SELECT 1 FROM sqlite_master WHERE name='lab_runs'").fetchone():
                 result=combined(db,tool,args)
             else:
                 result=query(db,tool,**args)
@@ -70,7 +73,7 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     def details(rid):
         return {x["name"]:x["value"] for x in many("SELECT name,value FROM parameters WHERE run_id=? ORDER BY name LIMIT 100",(rid,))}
     if tool=="system_status":
-        return {"project":"kevin-quant-stock","worker_version":"4.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
+        return {"project":"kevin-quant-stock","worker_version":"4.1.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
             **many("SELECT count(distinct experiment_id) experiments,count(*) revisions,max(indexed_utc) last_indexed_utc FROM experiments")[0]}
     if tool=="get_research_history":
         return page("SELECT e.experiment_id,e.revision,e.indexed_utc,e.fingerprint FROM experiments e ORDER BY e.run_id DESC")

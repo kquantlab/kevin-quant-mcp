@@ -1,4 +1,4 @@
-"""V4.1 Windows worker. Read-only research and separately approved note append."""
+"""V4.1.1 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -16,6 +16,7 @@ import s6_reader
 import research_memory
 import project_files
 import backtest_jobs, lab
+import report_reader as rr
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -46,6 +47,8 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
         if grant!="research.lab":raise ValueError("Consent required")
         return lab.dispatch(tool,**args)
     if tool in project_files.TOOLS and grant=="research.files":
+        if tool=="list_directory" and args.get("project","stock")=="stock" and re.fullmatch(r"results/E[0-9]{3,6}",args.get("path","")) and args["path"]!="results/E000":
+            return rr.guard(lambda:rr.directory(root,args),args)
         return project_files.dispatch(root,tool,**args)
     if tool in backtest_jobs.TOOLS and grant=="research.backtest":
         return backtest_jobs.dispatch(tool,**args)
@@ -116,9 +119,13 @@ def once(root,post):
         return False
     try:
         result=execute(root,job["tool"],job["args"],note_grant=job.get("note_grant",False),grant=job.get("grant"))
+        json.dumps(result,allow_nan=False)
         reply={"id":job["id"],"ok":True,"data":result}
-    except Exception:
-        reply={"id":job["id"],"ok":False}
+    except Exception as exc:
+        error=rr.failure(exc,job["args"])
+        if job["tool"] in ("lab_report","lab_validate","get_equity_curve","list_directory"):
+            reply={"id":job["id"],"ok":True,"data":error}
+        else:reply={"id":job["id"],"ok":False}
     post("result",reply)
     return True
 
@@ -145,7 +152,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.1.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():

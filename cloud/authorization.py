@@ -71,7 +71,7 @@ class Owner:
                 if scope in (pending[1].get("scopes") or []):
                     option+=f'<label><input type=checkbox name={name} value=yes>{desc}</label><br>'
             option+="<p>不勾选新增权限时只开放原有查询。请按需勾选。</p>"
-            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V4.1</title>
+            return HTMLResponse("""<!doctype html><meta charset=utf-8><title>Kevin Quant V4.1.1</title>
             <h2>授权 ChatGPT 访问美股研究</h2>
             <p>可读取 V167A 至 V172A 源码与 ZIP 内报告，以及 S6 SQLite 的实验参数、回测结果、交易、资金曲线、研究发现和决策。数据经 Vercel 和加密存储的 Redis 转发。</p>
             <p>访问令牌 2 小时，允许时按 90 天滚动续期。新授权会替换旧授权。</p>

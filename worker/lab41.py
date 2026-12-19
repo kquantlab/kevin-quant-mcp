@@ -35,7 +35,9 @@ def preflight(c,plans,stage,restore=False):
     quota=12
     if lab.fetch(c):
         quota-=c.execute("SELECT count(*) FROM lab_runs WHERE created>=datetime('now','-1 day')").fetchone()[0]
-    if len(plans)>quota:raise ValueError("daily budget exceeded")
+    if len(plans)>quota:
+        from report_reader import Budget
+        raise Budget(len(plans),quota)
     baselines=set()
     for v in plans:
         h.calendar(stage,v)
@@ -86,7 +88,7 @@ def compare(c,ids):
 
 def read(tool,plans=None,start=None,end=None,experiment_ids=None,offset=0):
     if tool=="lab_capabilities":
-        return dict(version="4.1",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
+        return dict(version="4.1.1",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
                     capital=[100,100000000],exposure_pct=[10,95],attribution=0,lab_start=3,lab_matrix=12,
                     rolling_day_limit=12,timeout_seconds=3600,reference="95% first per window",pin=lab.jobs.PIN)
     with closing(lab.db()) as c:
@@ -98,8 +100,16 @@ def read(tool,plans=None,start=None,end=None,experiment_ids=None,offset=0):
         if tool=="lab_data_coverage":
             if not 0<=offset<=10000:raise ValueError()
             return h.coverage(stage,h.normalize(dict(experiment_id="E999",exposure_pct=95,start=start,end=end)),offset)
-        normalized=prepared(plans)
-        budget=preflight(c,normalized,stage)
+        from report_reader import Budget,failure
+        try:
+            normalized=prepared(plans)
+            budget=preflight(c,normalized,stage)
+        except Budget as exc:
+            err=failure(exc,{})["error"]
+            return dict(valid=False,ok=False,error=err["code"],requested=exc.requested,remaining=exc.remaining,trace_id=err["trace_id"])
+        except (ValueError,TypeError,KeyError) as exc:
+            err=failure(exc,{})["error"]
+            return dict(ok=False,valid=False,error="INVALID_REQUEST",trace_id=err["trace_id"])
         return dict(valid=True,remaining=budget,plans=normalized,parameters=h.fingerprint(normalized),inputs=lab.jobs.PIN,
                     sessions=[len(h.calendar(stage,v)) for v in normalized],pins=h.pins(stage),busy=bool(lab.jobs.ACTIVE))
 

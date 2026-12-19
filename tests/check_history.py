@@ -6,7 +6,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"worker"))
 import lab,local_worker as w
 
 def reject(fn):
-    try:fn()
+    try:
+        result=fn()
+        if isinstance(result,dict) and result.get("valid") is False:return
     except (ValueError,TypeError):return
     raise AssertionError("expected rejection")
 
