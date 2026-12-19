@@ -97,12 +97,9 @@ def run(call,dest=None):
     assert call("get_research_memory",experiment_id="E000")["rows"]
     print("PASS exact revision errors, unsupported sections, missing ID, summary/groups/evidence, both curves, artifact directory, history, compare, memory")
     plans=[dict(experiment_id=f"E{900+i}",exposure_pct=95) for i in range(12)]
-    with closing(lab.db()) as c:
-        remaining=max(0,12-c.execute("SELECT count(*) FROM lab_runs WHERE created>=datetime('now','-1 day')").fetchone()[0])
     res=call("lab_validate",plans=plans)
-    assert res["remaining"]==remaining and res["valid"]==(remaining==12)
-    if remaining<12:assert res["error"]=="BUDGET_EXCEEDED" and res["requested"]==12
-    print("PASS read-only preflight requested 12, remaining",remaining)
+    assert res["valid"] and res["remaining"] is None and res["rolling_day_limit"] is None
+    print("PASS 12 dry-run plans, no daily limit")
     if dest:(dest/"preflight.json").write_text(json.dumps(res,indent=2),encoding="utf8")
 
 if __name__=="__main__":

@@ -28,7 +28,7 @@ def match(rows,source):
     for actual,raw in zip(rows,expected):
         for k,v in actual.items():
             if k in ("line_no","revision","run_id","experiment_id"):continue
-            assert (math.isclose(float(raw[k]),v,rel_tol=1e-14,abs_tol=1e-14) if isinstance(v,float) else raw[k]==v),k
+            assert (math.isclose(float(raw[k]),v,rel_tol=1e-14,abs_tol=1e-14) if isinstance(v,float) or (k=="positions" and type(v)==int) else raw[k]==v),k
 
 assert call("get_experiment")["summary_csv"]==csvrows("fresh_start_summary")[0]
 match([call("get_experiment")["summary"]],"fresh_start_summary")

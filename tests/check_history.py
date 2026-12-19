@@ -1,4 +1,4 @@
-"""V4.1 preflight only. No submissions. Use a disposable SQLite copy for quota tests."""
+"""V4.1 preflight only. No submissions. Use a disposable SQLite copy for preflight tests."""
 import sys,shutil,threading,tempfile,sqlite3
 from pathlib import Path
 from contextlib import closing
@@ -29,7 +29,7 @@ def check():
         with closing(sqlite3.connect(lab.s6_reader.DB)) as dest:
             dest.execute("CREATE TABLE test_fixture(v)")
         out=lab.dispatch("lab_validate",plans=plans)
-        assert out["valid"] and len(out["sessions"])==12 and out["remaining"]==12
+        assert out["valid"] and len(out["sessions"])==12 and out["remaining"] is None and not out["daily_limit_enabled"]
         reject(lambda:lab.dispatch("lab_validate",plans=plans[1:]))
         assert not lab.dispatch("lab_history")["rows"]
         assert not (root/"experiments").exists()
@@ -37,4 +37,3 @@ def check():
     assert lab.a.digest(live)==before
     print("PASS 12-plan dry run, missing control, invalid fields, grants, unchanged DB")
 if __name__=="__main__":check()
-

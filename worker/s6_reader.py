@@ -73,7 +73,7 @@ def query(db,tool,*,experiment_id=None,revision=0,keyword="",offset=0,limit=20,
     def details(rid):
         return {x["name"]:x["value"] for x in many("SELECT name,value FROM parameters WHERE run_id=? ORDER BY name LIMIT 100",(rid,))}
     if tool=="system_status":
-        return {"project":"kevin-quant-stock","worker_version":"4.1.1","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
+        return {"project":"kevin-quant-stock","worker_version":"4.1.2","read_only":bool(db.execute('PRAGMA query_only').fetchone()[0]),
             **many("SELECT count(distinct experiment_id) experiments,count(*) revisions,max(indexed_utc) last_indexed_utc FROM experiments")[0]}
     if tool=="get_research_history":
         return page("SELECT e.experiment_id,e.revision,e.indexed_utc,e.fingerprint FROM experiments e ORDER BY e.run_id DESC")

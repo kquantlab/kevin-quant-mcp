@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==34
+    assert len(call("tools/list")["tools"])==37
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -126,6 +126,10 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
         assert not reply.get("isError"),reply
         return reply["structuredContent"]
     try:
+        for name in ("budget_status","queue_status","resource_status"):
+            response=use(name)["structuredContent"]
+            assert "error" not in response,response
+            print("PASS",name,response)
         check_reports.run(invoke,out)
     finally:
         stop.set()

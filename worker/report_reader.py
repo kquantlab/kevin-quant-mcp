@@ -31,17 +31,11 @@ MESSAGES={
  "INVALID_EQUITY_CURVE":"Invalid dates, daily values or session coverage.",
  "INSUFFICIENT_DATA":"No daily observations.",
  "INTERNAL_ERROR":"Local diagnostic recorded if available.",
- "BUDGET_EXCEEDED":"Rolling 24-hour budget exceeded.",
  "REPORT_INCONSISTENT":"Daily, monthly, trade or summary reconciliation failed.",
  "UNSUPPORTED_CASH_FLOW":"External flows are unsupported.",
  "INVALID_REQUEST":"Invalid request fields.",
  "ACCESS_DENIED":"Path is not permitted.",
 }
-class Budget(Fault):
-    def __init__(self,requested,remaining):
-        super().__init__("BUDGET_EXCEEDED")
-        self.requested,self.remaining=requested,max(0,remaining)
-
 def failure(exc,kw):
     trace=uuid.uuid4().hex
     code=exc.code if isinstance(exc,Fault) else "INTERNAL_ERROR"

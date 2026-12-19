@@ -2,7 +2,7 @@
 import csv, hashlib, json, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import s6_reader
+import s6_reader, resources
 
 PIN="df3b38455e3cb7ed67fb18cc82f13efd405e3607e3216b9ca5da743ea82a1d86"
 HOME=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"KevinQuantV23"/"jobs"
@@ -40,6 +40,7 @@ def update(folder,status,**extra):
 
 def worker(folder,cancel):
     try:
+        resources.admit(cancel,extra=folder)
         with TemporaryDirectory(prefix="quant25_") as tmp:
             stage=Path(tmp)
             snapshot(s6_reader.DB.parents[1],stage,cancel)
@@ -47,19 +48,13 @@ def worker(folder,cancel):
             env={k:v for k,v in os.environ.items() if k.upper() in
                  ("SYSTEMROOT","WINDIR","PATH","TEMP","TMP","LOCALAPPDATA","APPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH")}
             env.update(MPLBACKEND="Agg",MPLCONFIGDIR=str(stage/"mpl"),OPENBLAS_NUM_THREADS="1")
+            resources.admit(cancel,extra=folder)
             update(folder,"running")
             with (folder/"terminal.log").open("wb") as log:
                 with subprocess.Popen([sys.executable,"-I","-B","-u","-X","utf8","run_frozen.py"],
                         cwd=stage,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
-                        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
-                    deadline=time.monotonic()+1800
-                    while proc.poll() is None:
-                        if cancel.wait(.3) or time.monotonic()>deadline:
-                            proc.kill()
-                            proc.wait()
-                            if cancel.is_set():raise InterruptedError()
-                            raise TimeoutError()
-                    if proc.returncode:raise RuntimeError()
+                        creationflags=resources.FLAGS) as proc:
+                    resources.supervise(proc,cancel,resources.LEGACY_TIMEOUT,folder)
             result=stage/"results/E000/fresh_start_live_parity_20260921_h30_results"
             with (stage/"reports/E000_files.csv").open(encoding="utf-8-sig",newline="") as f:
                 expected={x["file"]:x["sha256_S6"] for x in csv.DictReader(f)}
@@ -73,6 +68,7 @@ def worker(folder,cancel):
                 update(folder,"mismatch" if changed else "completed",different=changed,
                        matched=sum(actual.get(k)==v for k,v in expected.items()),summary=summary)
     except InterruptedError:update(folder,"cancelled")
+    except resources.GuardError as exc:update(folder,"failed",reason=str(exc))
     except Exception as exc:
         update(folder,"failed",reason={TimeoutError:"timeout",ValueError:"input_check_failed",
                RuntimeError:"engine_failed"}.get(type(exc),"local_io_error"))

@@ -8,10 +8,11 @@ import history as h
 import long_report as lr
 import lab41
 import backtest_jobs as jobs
-import s6_reader
+import s6_reader, resources
 
 EXTRA={"lab_validate","lab_compare","lab_data_coverage","lab_capabilities"}
-READ=EXTRA|{"lab_history","lab_report"}
+STATUS={"budget_status","resource_status","queue_status"}
+READ=STATUS|EXTRA|{"lab_history","lab_report"}
 WRITE={"lab_matrix","lab_start","lab_cancel","lab_restore"}
 ACTIVE={}
 def db(write=False):
@@ -63,18 +64,12 @@ def engine(stage,folder,pct,event,spec):
     code=code.replace(marker,f"sys.argv.extend(['--max-exposure','{pct/100}'])\n"+marker)
     script.write_text(code,encoding="utf8")
     (folder/"experiment.py").write_text(code,encoding="utf8")
+    resources.admit(event)
     with (folder/"terminal.log").open("wb") as log, subprocess.Popen(
         [sys.executable,"-I","-B","-u","-X","utf8","run_frozen.py"],cwd=stage,env=env,
         stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
-        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
-        until=time.monotonic()+3600
-        while proc.poll() is None:
-            if event.wait(.25) or time.monotonic()>until:
-                proc.kill()
-                proc.wait()
-                if event.is_set():raise InterruptedError()
-                raise TimeoutError()
-        if proc.returncode:raise RuntimeError("engine")
+        creationflags=resources.FLAGS) as proc:
+        resources.supervise(proc,event,resources.LAB_TIMEOUT)
     shutil.copytree(stage/"results/E000"/("fresh_start_live_parity_"+spec["start"].replace("-","")+"_h30_results"),folder/"output")
     return folder/"output"
 
@@ -154,36 +149,111 @@ def update(row,state,body=None,sha=None,error=None):
         c.execute("UPDATE lab_runs SET state=?,result=?,git_sha=?,error=? WHERE experiment_id=? AND revision=?",
                   (state,body,sha,error,row["experiment_id"],row["revision"]))
 
-def loop(rows,event):
+# One consumer, FIFO by admission order. SQLite holds the existing audit trail.
+# No restoration of unfinished work on restart without fresh approval.
+BATCHES={}
+CURRENT=None
+
+def budget():
+    with jobs.LOCK:
+        return dict(daily_limit_enabled=False,rolling_day_limit=None,remaining=None,
+                    lab_start=3,lab_matrix=12,max_batches=resources.MAX_BATCHES,
+                    available_batch_slots=max(0,resources.MAX_BATCHES-len(BATCHES)) if not (jobs.ACTIVE.keys()-ACTIVE.keys()) else 0,
+                    parallelism=1,timeout_seconds=resources.LAB_TIMEOUT,
+                    frozen_timeout_seconds=resources.LEGACY_TIMEOUT)
+
+def queue_status():
+    with jobs.LOCK:
+        legacy=list(jobs.ACTIVE.keys()-ACTIVE.keys())
+        batches=[]
+        for key,rows in BATCHES.items():
+            tasks=[dict(experiment_id=r["experiment_id"],revision=r["revision"],
+                        state=r["state"],reason=r.get("wait_reason")) for r in rows]
+            batches.append(dict(batch=key,cancelling=ACTIVE[key].is_set(),tasks=tasks))
+        return dict(**budget(),legacy_running=bool(legacy),active_batch=CURRENT,
+                    waiting_batches=len(batches)-int(CURRENT is not None),
+                    batches=batches,restart_policy="interrupt_no_auto_resume")
+
+def mark(row,state,body=None,sha=None,error=None):
+    update(row,state,body,sha,error)
+    row["state"]=state
+    row.pop("wait_reason",None)
+
+def forget(key):
+    BATCHES.pop(key,None)
+    ACTIVE.pop(key,None)
+    jobs.ACTIVE.pop(key,None)
+
+def discard(key,state):
+    for row in BATCHES[key]:
+        if row["state"]=="queued":mark(row,state)
+    forget(key)
+
+def run_batch(rows,event):
     stop="cancelled"
+    for r in rows:
+        if resources.stopping():event.set()
+        if event.is_set():
+            mark(r,stop)
+            continue
+        try:
+            resources.admit(event,lambda why:r.update(wait_reason=why))
+            if event.is_set():raise InterruptedError()
+            mark(r,"running")
+            body,sha=produce(r,event)
+            spec=json.loads(r["spec"])
+            delta=json.loads(body)["delta"]
+            with jobs.LOCK:
+                if event.is_set():raise InterruptedError()
+                mark(r,"completed",body,sha)
+                if (spec["policy"]=="stop_on_dominance" and spec["exposure_pct"]
+                        and delta["profit"]>0 and delta["max_drawdown_pct"]>0):
+                    stop="skipped"
+                    event.set()
+        except InterruptedError:
+            event.set()
+            mark(r,"cancelled")
+        except Exception as exc:
+            stop="blocked"
+            event.set()
+            reason=str(exc) if isinstance(exc,resources.GuardError) else type(exc).__name__
+            mark(r,"failed",error=reason)
+    return stop=="blocked"
+
+def drain():
+    global CURRENT
     try:
-        for r in rows:
-            if event.is_set():
-                update(r,stop)
-                continue
-            try:
-                update(r,"running")
-                body,sha=produce(r,event)
-                with jobs.LOCK:
-                    if event.is_set():raise InterruptedError()
-                    update(r,"completed",body,sha)
-                    spec=json.loads(r["spec"])
-                    delta=json.loads(body)["delta"]
-                    if (spec["policy"]=="stop_on_dominance" and spec["exposure_pct"]
-                            and delta["profit"]>0 and delta["max_drawdown_pct"]>0):
-                        stop="skipped"
-                        event.set()
-            except InterruptedError:
-                update(r,"cancelled")
-            except Exception as ex:
-                stop="blocked"
-                event.set()
-                update(r,"failed",error=type(ex).__name__+(":"+str(ex) if isinstance(ex,(ValueError,RuntimeError)) else ""))
-    finally:
+        while True:
+            with jobs.LOCK:
+                CURRENT=next(iter(BATCHES),None)
+                if CURRENT is None:return
+                rows,event=BATCHES[CURRENT],ACTIVE[CURRENT]
+            failed=run_batch(rows,event)
+            with jobs.LOCK:
+                forget(CURRENT)
+                CURRENT=None
+                if failed or resources.stopping():
+                    for key in list(BATCHES):discard(key,"blocked" if failed else "cancelled")
+                    return
+                if not BATCHES:return
+    except BaseException:
+        # If even the ledger is unavailable, drop admission locks. Nonterminal
+        # rows are displayed as interrupted, never automatically executed.
         with jobs.LOCK:
-            key=rows[0]["batch"]
-            ACTIVE.pop(key,None)
-            jobs.ACTIVE.pop(key,None)
+            for key in list(BATCHES):forget(key)
+            CURRENT=None
+        raise
+
+def cancel(batch):
+    with jobs.LOCK:
+        if batch not in ACTIVE:return {"status":"inactive"}
+        ACTIVE[batch].set()
+        if CURRENT!=batch:
+            discard(batch,"cancelled")
+            return {"status":"cancelled"}
+        return {"status":"cancelling"}
+
+
 
 def validate(eid,pct):
     if not re.fullmatch(r"E(?:[0-9]{3}|[1-9][0-9]{3,5})",eid) or int(eid[1:])<1 or type(pct)!=int or not (pct==0 or 10<=pct<=95) or (int(eid[1:])==1 and pct):
@@ -203,7 +273,12 @@ def start(plans,request_id,restore=0,policy="all",matrix=False):
             if [json.loads(x) for x in specs]!=[{**h.DEFAULT,**json.loads(x["spec"])} for x in old]:raise ValueError("request conflict")
             return dict(batch=key,rows=list(map(public,old)),duplicate=True)
         lab41.preflight(c,plans,s6_reader.DB.parents[1],restore)
-        if jobs.ACTIVE:return {"error":"BUSY"}
+        if resources.stopping():return {"error":"WORKER_STOPPING"}
+        if jobs.ACTIVE.keys()-ACTIVE.keys():return {"error":"BUSY"}
+        if len(BATCHES)>=resources.MAX_BATCHES:return {"error":"QUEUE_FULL","max_batches":resources.MAX_BATCHES}
+        if any(r["experiment_id"] in {x["experiment_id"] for x in plans}
+               for pending in BATCHES.values() for r in pending):
+            return {"error":"EXPERIMENT_PENDING"}
         rows=[]
         for plan,spec in zip(plans,specs):
             eid=plan["experiment_id"]
@@ -212,11 +287,22 @@ def start(plans,request_id,restore=0,policy="all",matrix=False):
             c.execute("INSERT INTO lab_runs(experiment_id,revision,batch,spec,state) VALUES(?,?,?,?,'queued')",(eid,rev,key,spec))
             rows.append(fetch(c,eid)[0])
         c.commit()
-        event=ACTIVE[key]=jobs.ACTIVE[key]=threading.Event()
-        threading.Thread(target=loop,args=(rows,event),daemon=False).start()
-        return dict(batch=key,rows=list(map(public,rows)))
+        ACTIVE[key]=jobs.ACTIVE[key]=threading.Event()
+        BATCHES[key]=rows
+        if len(BATCHES)==1:
+            global CURRENT
+            CURRENT=key
+            try:threading.Thread(target=drain,name="quant-lab-fifo",daemon=False).start()
+            except Exception:
+                CURRENT=None
+                discard(key,"blocked")
+                raise
+        return dict(batch=key,queue_position=len(BATCHES),rows=list(map(public,rows)))
 
 def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=None,request_id="",batch="",policy="all",start_date=None,end=None,experiment_ids=None):
+    if tool=="budget_status":return budget()
+    if tool=="queue_status":return queue_status()
+    if tool=="resource_status":return resources.status()
     if tool=="lab_report":
         import report_reader as rr
         fields=dict(experiment_id=experiment_id,revision=revision,section=section)
@@ -228,11 +314,7 @@ def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=N
         return lab41.read(tool,plans,start_date,end,experiment_ids,offset)
     if tool=="lab_matrix":return start(plans,request_id,matrix=True)
     if tool=="lab_start":return start(plans,request_id,policy=policy)
-    if tool=="lab_cancel":
-        with jobs.LOCK:
-            if batch not in ACTIVE:return {"status":"inactive"}
-            ACTIVE[batch].set()
-            return {"status":"cancelling"}
+    if tool=="lab_cancel":return cancel(batch)
     if tool=="lab_restore" and (not experiment_id or revision<1):raise ValueError()
     if offset<0:raise ValueError()
     with closing(db()) as c:

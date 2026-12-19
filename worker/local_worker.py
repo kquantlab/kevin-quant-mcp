@@ -1,4 +1,4 @@
-"""V4.1.1 Windows worker. Read-only research and separately approved note append."""
+"""V4.1.2 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import json
 import os
@@ -152,7 +152,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.1.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.1.2 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     delay=12
     while not stop.exists():

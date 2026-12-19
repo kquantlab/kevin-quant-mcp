@@ -25,7 +25,7 @@ def answer(data, status=200):
 
 def build(base, db, worker_secret):
     owner = Owner(base,db)
-    m = MCPServer("Kevin Quant Research V4.1.1",auth=owner.settings,auth_server_provider=owner)
+    m = MCPServer("Kevin Quant Research V4.1.2",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
         if len(json.dumps(args,ensure_ascii=False).encode())>(16000 if tool=="save_research_note" else 4096) or not 0<=args.get("offset",0)<=16000000:
@@ -45,7 +45,7 @@ def build(base, db, worker_secret):
             grant=RUN
         if tool in ("search_experiments","get_experiment","get_equity_curve","system_status") and LAB in token.scopes:
             grant=LAB
-        if tool.startswith("lab_"):
+        if tool.startswith("lab_") or tool in ("budget_status","resource_status","queue_status"):
             grant=LAB
             if tool in ("lab_start","lab_cancel","lab_restore","lab_matrix") and not (
                     RUN in token.scopes and MEMORY in token.scopes and sid.startswith("s6:notes:")):
@@ -210,12 +210,12 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_report(experiment_id:str,revision:int=0,section:str="summary",offset:int=0)->dict:
-        """Read V4.1.1 verified H30 annual/monthly periods (USD, percentage points, prior close, local drawdown, cash excludes reserve), summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
+        """Read V4.1.2 verified H30 annual/monthly periods (USD, percentage points, prior close, local drawdown, cash excludes reserve), summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
         return await submit("lab_report",experiment_id=experiment_id,revision=revision,section=section,offset=offset)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
     async def lab_start(plans:list[dict],request_id:str,policy:str="all")->dict:
-        """With approval queue 1-3 plans. Each has experiment_id and integer exposure_pct, optional ISO start/end and integer capital. Defaults 2026-09-21 to 2026-11-27 and 2300. New windows require 95% first. Zero attributes E000, 10-95 runs an offline variant for E002+. Use a unique stable request_id of 8-64 letters, digits, underscores or hyphens. Stop on failure. Optional policy stop_on_dominance stops after both profit and drawdown improve against the same-window control. Maximum 12 plans per rolling day."""
+        """With approval queue 1-3 plans. Each has experiment_id and integer exposure_pct, optional ISO start/end and integer capital. Defaults 2026-09-21 to 2026-11-27 and 2300. New windows require 95% first. Zero attributes E000, 10-95 runs an offline variant for E002+. Use a unique stable request_id of 8-64 letters, digits, underscores or hyphens. Stop on failure. Optional policy stop_on_dominance stops after both profit and drawdown improve against the same-window control. No daily quota. Up to 3 FIFO batches including the active one."""
         return await submit("lab_start",plans=plans,request_id=request_id,policy=policy)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=True,idempotentHint=True,openWorldHint=False))
@@ -235,7 +235,7 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_validate(plans:list[dict])->dict:
-        """Read-only preflight of up to 12 plans. Check pinned engine, cache, E000, dates, capital, duplicate IDs and rolling budget. Returns valid=false and BUDGET_EXCEEDED with remaining quota when full. Never queues work."""
+        """Read-only preflight of up to 12 plans. Check pinned engine, cache, E000, dates, capital, duplicate IDs and baseline. Includes available queue slots. Never queues work."""
         return await submit("lab_validate",plans=plans)
 
     @m.tool(annotations=READ)
@@ -250,8 +250,23 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
     async def lab_matrix(plans:list[dict],request_id:str)->dict:
-        """Only after explicit approval submit 1-12 sequential plans with experiment_id, exposure_pct, start, end, capital. Include 95% first per new window. Stable request_id, all policy, stop on error. Check lab_validate first."""
+        """Only after explicit approval submit 1-12 sequential FIFO plans with experiment_id, exposure_pct, start, end, capital. Include 95% first per new window. Stable request_id, all policy, stop on error. Check lab_validate first."""
         return await submit("lab_matrix",plans=plans,request_id=request_id)
+
+    @m.tool(annotations=READ)
+    async def budget_status()->dict:
+        """No daily quota. Inspect batch caps, queue capacity, concurrency and timeouts."""
+        return await submit("budget_status")
+
+    @m.tool(annotations=READ)
+    async def resource_status()->dict:
+        """Read sampled local CPU, available RAM and minimum free workspace disk. MiB units."""
+        return await submit("resource_status")
+
+    @m.tool(annotations=READ)
+    async def queue_status()->dict:
+        """Read active and waiting Lab batches, queue order, wait reasons and legacy busy flag."""
+        return await submit("queue_status")
 
     async def worker(request):
         if not hmac.compare_digest(request.headers.get("x-worker-key","").encode(),worker_secret.encode()):
@@ -303,7 +318,7 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"4.1.1","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"4.1.2","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     # Discovery includes optional append access. Only read is mandatory for MCP.

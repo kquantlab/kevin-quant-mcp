@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==34
+    assert len(call("tools/list")["tools"])==37
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -150,7 +150,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             }.items():
                 result=use(tool,**args)["structuredContent"]
                 assert result.get("source")=="S6 SQLite" and result.get("tool")==tool, result.keys()
-                if tool=="system_status": assert result["memory_append_authorized"]==write_mode and result["worker_version"]=="4.1.1"
+                if tool=="system_status": assert result["memory_append_authorized"]==write_mode and result["worker_version"]=="4.1.2"
                 if tool=="compare_experiments": assert result["error"]=="EXPERIMENT_NOT_FOUND"
                 else: assert "error" not in result
                 if tool=="get_experiment": assert result["summary"]["initial_capital"]==2300 and len(result["artifacts"])==17
@@ -185,7 +185,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
                 assert use("lab_cancel",batch=res["batch"])["structuredContent"]["status"]=="inactive"
                 assert use("lab_restore",experiment_id="E001",revision=999,request_id="BAD_RESTORE")["structuredContent"]["error"]=="NOT_FOUND"
                 s6_reader.DB=live
-                assert use("lab_capabilities")["structuredContent"]["version"]=="4.1.1"
+                assert use("lab_capabilities")["structuredContent"]["version"]=="4.1.2"
                 assert use("lab_matrix",plans=[],request_id="DENY_INVALID")["isError"]
                 if os.environ.get("S6_REAL_TEST")=="1":
                     assert use("lab_compare",experiment_ids=["E000","E003","E004"])["structuredContent"]["rows"]
