@@ -1,4 +1,4 @@
-"""V4.1.2 Windows worker. Read-only research and separately approved note append."""
+"""V4.2 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import logging
 from logging.handlers import RotatingFileHandler
@@ -15,7 +15,7 @@ def start_logging():
     handler.setFormatter(formatter)
     log.addHandler(handler)
     log.setLevel(logging.INFO)
-    log.info("starting Worker 4.1.2")
+    log.info("starting Worker 4.2")
 
 import json
 import os
@@ -34,6 +34,7 @@ import research_memory
 import project_files
 import backtest_jobs, lab
 import report_reader as rr
+import local_archive
 
 DEFAULT_ROOT=Path.home()/"Documents"/"backtest2"/"stock2"/"s5"/"liquidity250_tests"
 NAME=re.compile(r"v(?:16[789]|17[012])a_[a-zA-Z0-9_]+(?:\.py|_results\.zip)")
@@ -74,7 +75,10 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
     if tool in (research_memory.READ,research_memory.SAVE):
         return research_memory.dispatch(tool,args,note_grant)
     if tool in s6_reader.TOOLS:
-        return s6_reader.read(tool,args,include_lab=grant=="research.lab")
+        data=s6_reader.read(tool,args,include_lab=grant=="research.lab")
+        if tool=="system_status":
+            data["archive"]=local_archive.status()
+        return data
     files=catalog(root)
     offset=args.get("offset",0)
     if type(offset) is not int or not 0<=offset<=LIMIT:
@@ -183,9 +187,10 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.1.2 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.2 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     start_logging()
+    local_archive.start()
     delay=12
     while not stop.exists():
         try:

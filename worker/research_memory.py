@@ -93,4 +93,7 @@ def dispatch(tool,args,allowed=False):
         if not write:db.execute("PRAGMA query_only=ON")
         with db:
             result=(save if write else search)(db,**args)
+    if write:
+        import local_archive
+        local_archive.notify()
     return {"source":"S6 SQLite","tool":tool,**result}

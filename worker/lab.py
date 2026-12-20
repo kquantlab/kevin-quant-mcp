@@ -206,6 +206,8 @@ def run_batch(rows,event):
             with jobs.LOCK:
                 if event.is_set():raise InterruptedError()
                 mark(r,"completed",body,sha)
+                import local_archive
+                local_archive.notify()
                 if (spec["policy"]=="stop_on_dominance" and spec["exposure_pct"]
                         and delta["profit"]>0 and delta["max_drawdown_pct"]>0):
                     stop="skipped"

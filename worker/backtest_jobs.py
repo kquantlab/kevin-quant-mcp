@@ -67,6 +67,9 @@ def worker(folder,cancel):
                 if cancel.is_set():raise InterruptedError()
                 update(folder,"mismatch" if changed else "completed",different=changed,
                        matched=sum(actual.get(k)==v for k,v in expected.items()),summary=summary)
+            if not changed:
+                import local_archive
+                local_archive.notify()
     except InterruptedError:update(folder,"cancelled")
     except resources.GuardError as exc:update(folder,"failed",reason=str(exc))
     except Exception as exc:

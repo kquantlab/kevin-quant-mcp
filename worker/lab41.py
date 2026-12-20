@@ -81,7 +81,7 @@ def compare(c,ids):
 
 def read(tool,plans=None,start=None,end=None,experiment_ids=None,offset=0):
     if tool=="lab_capabilities":
-        return dict(version="4.1.2",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
+        return dict(version="4.2",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
                     capital=[100,100000000],exposure_pct=[10,95],attribution=0,
                     **lab.budget(),reference="95% first per window",pin=lab.jobs.PIN)
     with closing(lab.db()) as c:
