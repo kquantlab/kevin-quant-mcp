@@ -1,4 +1,4 @@
-"""V4.2 Windows worker. Read-only research and separately approved note append."""
+"""V4.2.1 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import logging
 from logging.handlers import RotatingFileHandler
@@ -15,7 +15,7 @@ def start_logging():
     handler.setFormatter(formatter)
     log.addHandler(handler)
     log.setLevel(logging.INFO)
-    log.info("starting Worker 4.2")
+    log.info("starting Worker 4.2.1")
 
 import json
 import os
@@ -157,9 +157,13 @@ def once(root,post):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["run","verify","pair","diagnose","revoke","check"])
+    parser.add_argument("mode",choices=["run","backup-on","backup-off","verify","pair","diagnose","revoke","check"])
     mode=parser.parse_args().mode
     root=DEFAULT_ROOT
+    if mode in {"backup-on","backup-off"}:
+        local_archive.archive_push.configure(mode=="backup-on")
+        print("Backup preference saved. Restart the Worker to reconcile.")
+        return
     if mode=="check":
         print("Eligible files:",len(catalog(root)) if root.is_dir() else 0)
         print("Local stock DB:",s6_reader.DB)
@@ -187,10 +191,10 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.2 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.2.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     start_logging()
-    local_archive.start()
+    local_archive.start(allow_backup=True)
     delay=12
     while not stop.exists():
         try:

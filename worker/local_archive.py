@@ -1,4 +1,4 @@
-"""Local-only append-only Git archive. No remote operations or MCP-supplied paths."""
+"""Append-only Git archive. No user-selected destinations or MCP-supplied paths."""
 import hashlib
 import json
 import logging
@@ -11,6 +11,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import archive_push
 import attribution
 import backtest_jobs
 import s6_reader
@@ -136,7 +137,7 @@ def snapshot(root,jobs):
             yield "replays/"+folder.name,dict(output_reference="E000/r001"),{"status.json":encoded(job)}
 
 
-def sync(root,jobs):
+def sync(root,jobs,hashes=None):
     dest=root/"research-archive"
     check(root.resolve()==root and dest.resolve()==dest,"archive path")
     dest.mkdir(exist_ok=True)
@@ -161,6 +162,9 @@ def sync(root,jobs):
         count+=1
         files["manifest.json"]=encoded(dict(schema=1,**meta,sha256={k:sha(v) for k,v in files.items()}))
         paths={key+"/"+name:value for name,value in files.items()}
+        if hashes is not None:
+            hashes[".gitattributes"]=sha(ATTR)
+            hashes.update({name:sha(value) for name,value in paths.items()})
         expected.update(paths)
         if not tracked:
             paths[".gitattributes"]=ATTR
@@ -196,20 +200,31 @@ def notify():
     wake.set()
 
 
-def start():
+def start(*,allow_backup=False):
     def loop():
         global state
         while True:
             wake.wait()
             wake.clear()
-            state=dict(state,status="syncing")
+            state=dict(status="syncing",push_enabled=False,mode="checking")
             try:
-                info=sync(s6_reader.DB.parents[1],backtest_jobs.HOME)
-                state=dict(state,**info,status="ok",last_success=int(time.time()))
+                root=s6_reader.DB.parents[1]
+                hashes={}
+                info=(sync(root,backtest_jobs.HOME,hashes) if allow_backup else sync(root,backtest_jobs.HOME))
+                state=dict(**info,mode="local_only",status="syncing",push_enabled=False,
+                           local_verified=True,last_local=int(time.time()))
                 log.info("local archive %s",info)
-            except Exception:
-                state=dict(state,status="error")
-                log.exception("local archive failed; retry after 300s")
+                repo_id=archive_push.configured() if allow_backup else None
+                if repo_id:
+                    state=dict(state,mode="private_github",push_enabled=True,status="pushing")
+                    result=archive_push.publish(root/"research-archive",info["head"],hashes,repo_id)
+                    state=dict(state,**result)
+                    log.info("verified archive branch at %s",result["remote_head"])
+                state=dict(state,status="ok",last_success=int(time.time()))
+            except Exception as exc:
+                code=str(exc) if isinstance(exc,archive_push.Blocked) else type(exc).__name__
+                state=dict(state,status="error",error_code=code)
+                log.error("archive error %s; retry after 300s",code)
                 wake.wait(300)
                 wake.set()
     threading.Thread(target=loop,name="local-archive",daemon=True).start()

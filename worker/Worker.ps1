@@ -1,4 +1,4 @@
-param([ValidateSet('setup','key','check','verify','diagnose','pair','run','stop','revoke','autostart','disable')][string]$Mode='run')
+param([ValidateSet('setup','key','check','backup-on','backup-off','verify','diagnose','pair','run','stop','revoke','autostart','disable')][string]$Mode='run')
 $ErrorActionPreference='Stop'
 $dir=Join-Path $env:LOCALAPPDATA 'KevinQuantV23'
 $file=Join-Path $dir 'worker.json'
@@ -10,7 +10,7 @@ if ($Mode -eq 'stop') {
 }
 $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'KevinQuantV23.lnk'
 $script=Join-Path $PSScriptRoot 'local_worker.py'
-if ($Mode -eq 'check') { python -I $script check; exit $LASTEXITCODE }
+if ($Mode -in @('check','backup-on','backup-off')) { python -I $script $Mode; exit $LASTEXITCODE }
 if ($Mode -eq 'key') { python -I -c "import secrets; print(secrets.token_hex(32))"; exit $LASTEXITCODE }
 if ($Mode -eq 'disable') {
     if(Test-Path -LiteralPath $startup){Remove-Item -LiteralPath $startup}

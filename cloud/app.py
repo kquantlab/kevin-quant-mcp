@@ -51,7 +51,7 @@ def answer(data, status=200):
 
 def build(base, db, worker_secret):
     owner = Owner(base,db)
-    m = MCPServer("Kevin Quant Research V4.2",auth=owner.settings,auth_server_provider=owner)
+    m = MCPServer("Kevin Quant Research V4.2.1",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
         trace=uuid.uuid4().hex
@@ -254,7 +254,7 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def lab_report(experiment_id:str,revision:int=0,section:str="summary",offset:int=0)->dict:
-        """Read V4.2 verified H30 annual/monthly periods (USD, percentage points, prior close, local drawdown, cash excludes reserve), summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
+        """Read V4.2.1 verified H30 annual/monthly periods (USD, percentage points, prior close, local drawdown, cash excludes reserve), summary including research memory, groups, evidence, annual, monthly, winners, skips or trades (20 per page). Revision zero selects latest."""
         return await submit("lab_report",experiment_id=experiment_id,revision=revision,section=section,offset=offset)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
@@ -399,7 +399,7 @@ def build(base, db, worker_secret):
         return answer({},404)
 
     async def health(request):
-        return answer({"service":"Kevin Quant Research","version":"4.2","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
+        return answer({"service":"Kevin Quant Research","version":"4.2.1","diagnostics":1,"revision":os.getenv("VERCEL_GIT_COMMIT_SHA","")[:12],"mcp":owner.resource})
 
     app=m.streamable_http_app(json_response=True,stateless_http=True,host=base[8:],max_request_body_size=65536)
     # Discovery includes optional append access. Only read is mandatory for MCP.
