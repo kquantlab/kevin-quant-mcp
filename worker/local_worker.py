@@ -1,4 +1,4 @@
-"""V4.2.1 Windows worker. Read-only research and separately approved note append."""
+"""V4.3 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import logging
 from logging.handlers import RotatingFileHandler
@@ -15,7 +15,7 @@ def start_logging():
     handler.setFormatter(formatter)
     log.addHandler(handler)
     log.setLevel(logging.INFO)
-    log.info("starting Worker 4.2.1")
+    log.info("starting Worker 4.3")
 
 import json
 import os
@@ -73,7 +73,7 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
     if tool in project_files.TOOLS or tool in backtest_jobs.TOOLS:
         raise ValueError("Permission denied")
     if tool in (research_memory.READ,research_memory.SAVE):
-        return research_memory.dispatch(tool,args,note_grant)
+        return research_memory.dispatch(tool,args,note_grant,lab_access=grant=="research.lab")
     if tool in s6_reader.TOOLS:
         data=s6_reader.read(tool,args,include_lab=grant=="research.lab")
         if tool=="system_status":
@@ -173,7 +173,7 @@ def main():
     if mode=="verify":
         failed=False
         for tool in ("system_status","lab_capabilities","budget_status","resource_status",
-                     "queue_status","lab_history","get_research_memory"):
+                     "queue_status","lab_history","get_research_memory","lab_validate"):
             result=post("verify",tool)
             print(tool,json.dumps(result),flush=True)
             if not result.get("ok"):
@@ -191,7 +191,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.2.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.3 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     start_logging()
     local_archive.start(allow_backup=True)

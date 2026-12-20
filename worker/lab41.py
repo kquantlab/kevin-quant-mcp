@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 
 import history as h
+import risk_variant as rv
 import long_report as lr
 import lab
 
@@ -21,11 +22,30 @@ def prepared(plans,limit=12):
     return out
 
 def reference(c,v):
+    if v.get("variant")==rv.VARIANT:
+        rows=lab.fetch(c,"E008",1)
+        if not rows or rows[0]["state"]!="completed" or rows[0]["git_sha"]!=rv.CONTROL:
+            raise ValueError("control unavailable")
+        row=rows[0]
+        other=json.loads(row["spec"])
+        if other.get("variant") or other["exposure_pct"]!=95 or h.window(v)!=h.window(other):
+            raise ValueError("control design")
+        folder=lab.s6_reader.DB.parents[1]/"experiments/E008/r001"
+        if folder.resolve()!=folder or lab.git(folder,"rev-parse","HEAD")!=rv.CONTROL:
+            raise ValueError("control git")
+        data=json.loads(row["result"])
+        if data!=json.loads((folder/"report.json").read_text(encoding="utf8")):
+            raise ValueError("control report")
+        actual={p.name:lab.a.digest(p) for p in (folder/"output").glob("*.csv")}
+        if (len(actual)!=17 or data["evidence"]["output"]!=actual or
+            data["evidence"]["inputs"]!=lab.jobs.PIN or data["evidence"].get("definition")!=1):
+            raise ValueError("control evidence")
+        return row
     if h.frozen(v):return None
     if not lab.fetch(c):return None
     for row in c.execute("SELECT * FROM lab_runs WHERE state='completed' ORDER BY rowid DESC"):
         p=json.loads(row["spec"])
-        if p["exposure_pct"]==95 and h.window(p)==h.window(v):
+        if not p.get("variant") and p["exposure_pct"]==95 and h.window(p)==h.window(v):
             data=json.loads(row["result"])
             if data["evidence"]["inputs"]==lab.jobs.PIN and data["evidence"].get("definition")==1:
                 return dict(row)
@@ -38,6 +58,9 @@ def preflight(c,plans,stage,restore=False):
         if not restore and any(x["state"]=="completed" and h.key(json.loads(x["spec"]))==h.key(v)
                               for x in lab.fetch(c,v["experiment_id"])):
             raise ValueError("duplicate completed design")
+        if v.get("variant"):
+            reference(c,v)
+            continue
         if v["exposure_pct"]==95:baselines.add(h.window(v))
         if not h.frozen(v) and h.window(v) not in baselines and not reference(c,v):
             raise ValueError("supply a 95% plan first for each new window")
@@ -70,10 +93,14 @@ def compare(c,ids):
         rows.append((r,v,data))
     output=[]
     for r,v,data in rows:
-        base=next((other for _,p,other in rows if h.window(p)==h.window(v) and p["exposure_pct"]==95),None)
+        if v.get("variant"):
+            base=json.loads(reference(c,v)["result"])
+        else:
+            base=next((other for _,p,other in rows if not p.get("variant") and h.window(p)==h.window(v) and p["exposure_pct"]==95),None)
         out=dict(experiment_id=r["experiment_id"],revision=r["revision"],window=h.window(v),
                  exposure_pct=v["exposure_pct"],metrics=data["metrics"],stats=data["stats"],
                  baseline_id=data.get("baseline_id","E000"),baseline_revision=data.get("baseline_revision",1),delta=data["delta"])
+        if v.get("variant"):out["risk_design"]={k:v[k] for k in sorted(rv.FIELDS)}
         if base and "winners" in data and data["evidence"]["inputs"]==base["evidence"]["inputs"]:
             out["retention_pct"]=lr.retention(base,data)
         output.append(out)
@@ -81,8 +108,13 @@ def compare(c,ids):
 
 def read(tool,plans=None,start=None,end=None,experiment_ids=None,offset=0):
     if tool=="lab_capabilities":
-        return dict(version="4.2.1",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
+        return dict(version="4.3",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
                     capital=[100,100000000],exposure_pct=[10,95],attribution=0,
+                    account_risk=dict(variant=rv.VARIANT,risk_basis=rv.BASIS,
+                        risk_budget_pct="0 disables; (0,100] percentage points, no default",
+                        baseline_experiment_id="E008",baseline_revision=1,start="2022-01-03",
+                        end="2026-11-27",capital=10000,exposure_pct=95,scope="initial_entry_only",
+                        model_sha256=rv.digest(rv.KERNEL)),
                     **lab.budget(),reference="95% first per window",pin=lab.jobs.PIN)
     with closing(lab.db()) as c:
         if tool=="lab_compare":return compare(c,experiment_ids)

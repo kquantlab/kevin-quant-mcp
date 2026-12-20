@@ -75,6 +75,8 @@ def snapshot(root,jobs):
         base=dict(con.execute("SELECT experiment_id,revision,fingerprint,indexed_utc FROM experiments WHERE experiment_id='E000' AND revision=1").fetchone())
         labs=con.execute("SELECT * FROM lab_runs WHERE state='completed' ORDER BY rowid").fetchall()
         notes=con.execute("SELECT e.experiment_id,e.revision,m.* FROM research_memory m JOIN experiments e USING(run_id) ORDER BY m.id").fetchall()
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_memory'").fetchone():
+            notes.extend(con.execute("SELECT * FROM lab_memory ORDER BY id").fetchall())
     backtest_jobs.snapshot(root,None,threading.Event())
     hashes=attribution.baseline(root,root)
     base["engine_pin"]=backtest_jobs.PIN
@@ -112,6 +114,10 @@ def snapshot(root,jobs):
         ref=None
         if plan["exposure_pct"]:
             files.update(outputs(folder/"output",evidence["output"]))
+            if plan.get("variant")=="account_risk_v1":
+                ledger=read(folder/"output/risk.jsonl")
+                check(sha(ledger)==evidence["risk"]["ledger_sha256"],"risk ledger")
+                files["output/risk.jsonl"]=ledger
             for name in ("observer.sha256","output/skips.jsonl"):
                 if (folder/name).is_file():
                     files[name]=read(folder/name)

@@ -140,7 +140,31 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             response=use(name)["structuredContent"]
             assert "error" not in response,response
             print("PASS",name,response)
+        assert post("verify","lab_validate")["summary"]["valid"] is True
         check_reports.run(invoke,out)
+        if "--phase-b" in sys.argv:
+            import sqlite3
+            from contextlib import closing
+            spec=dict(experiment_id="E999998",start="2022-01-03",end="2026-11-27",capital=10000,
+                      exposure_pct=95,variant="account_risk_v1",risk_budget_pct=0,risk_basis="v112_signal_close",
+                      baseline_experiment_id="E008",baseline_revision=1)
+            valid=invoke("lab_validate",plans=[spec])
+            assert "error" not in valid and valid.get("valid",True),valid
+            original=s6_reader.DB
+            clone=directory/"memory-test.db"
+            with closing(sqlite3.connect(original.as_uri()+"?mode=ro",uri=True)) as src,closing(sqlite3.connect(clone)) as dst:
+                src.backup(dst)
+            s6_reader.DB=clone
+            note=dict(experiment_id="E008",revision=1,conclusion="isolated test",next_step="none",evidence="offline")
+            try:
+                for expected in ("saved","already_saved"):
+                    saved=use("save_research_note",**note)["structuredContent"]
+                    assert saved.get("status")==expected,saved
+                row=invoke("get_research_memory",experiment_id="E008",revision=1)["rows"][0]
+                assert row["fingerprint"]==saved["fingerprint"]
+                print("PASS local MCP Phase B validation and isolated Lab note roundtrip")
+            finally:
+                s6_reader.DB=original
     finally:
         stop.set()
         thread.join(5)

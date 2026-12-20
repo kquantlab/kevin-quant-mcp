@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import attribution as a
 import history as h
+import risk_variant as rv
 import long_report as lr
 import lab41
 import backtest_jobs as jobs
@@ -49,11 +50,13 @@ def git(p,*args):
 def engine(stage,folder,pct,event,spec):
     env={k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT","PATH","TEMP","TMP","WINDIR","LOCALAPPDATA","APPDATA","USERPROFILE","HOMEDRIVE","HOMEPATH")}
     env.update(MPLBACKEND="Agg",MPLCONFIGDIR=str(stage/"mpl"),OPENBLAS_NUM_THREADS="1")
+    spec=h.normalize({k:v for k,v in spec.items() if k not in ("policy","restore")})
     observed=lr.instrument(stage)
+    if spec.get("variant")==rv.VARIANT:
+        observed=rv.instrument(stage,spec["risk_budget_pct"])
     (folder/"observer.sha256").write_text(observed,encoding="ascii")
     script=stage/"run_frozen.py"
     code=script.read_text(encoding="utf8")
-    spec=h.normalize({k:spec[k] for k in (*h.FIELDS,"experiment_id","exposure_pct")})
     h.calendar(stage,spec)
     for k,v in h.DEFAULT.items():
         old=f"'--{k}','{v}'"
@@ -113,7 +116,7 @@ def produce(row,event):
             if not pct:report["stats"]["skips"]=None
             for trade,old in zip(report["trades"],legacy["trades"]):
                 trade.update({k:v for k,v in old.items() if k not in trade})
-        elif pct==95:
+        elif pct==95 and not spec.get("variant"):
             ref=report
             baseline_id=eid
             baseline_revision=rev
@@ -134,6 +137,11 @@ def produce(row,event):
                                     observer=(folder/"observer.sha256").read_text() if pct else None,
                                     baseline=expected,output=hashes,matched=sum(hashes[k]==v for k,v in expected.items()),
                                     code=a.digest(folder/"experiment.py"),analyzer=a.digest(Path(lr.__file__))))
+        if spec.get("variant")==rv.VARIANT:
+            import risk_report
+            if not spec["risk_budget_pct"]:
+                a.check(hashes==expected)
+            risk_report.summarize(folder,spec,report,ref)
         a.baseline(stage,root)
     body=json.dumps(report,ensure_ascii=False,allow_nan=False)
     (folder/"report.json").write_text(body,encoding="utf8")

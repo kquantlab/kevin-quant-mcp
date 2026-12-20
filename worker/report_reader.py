@@ -6,7 +6,7 @@ import attribution, history, project_files, s6_reader
 from periods import Fault, check, iso, near, number, reconcile, series
 
 QQQ="c71aa9f737f0937b9f1d4af5da1e4b884bf1a1bffc0ab149c7364873dd6bc642"
-SECTIONS={"annual","monthly","summary","groups","evidence","trades","winners","skips"}
+SECTIONS={"risk","annual","monthly","summary","groups","evidence","trades","winners","skips"}
 H30="candidate_h30_wealth.csv"
 EQ="candidate_v112_equity.csv"
 TR="candidate_v112_trades.csv"
@@ -20,6 +20,7 @@ SCHEMA={
  SUMMARY:"actual_start actual_end initial_capital final_wealth total_return_pct profit max_drawdown_pct",
 }
 MESSAGES={
+ "LAB_ACCESS_REQUIRED":"Approve research.lab to append Lab notes.",
  "EXPERIMENT_NOT_FOUND":"Experiment not found in authorized sources.",
  "REVISION_NOT_FOUND":"Requested revision does not exist.",
  "EXPERIMENT_NOT_COMPLETED":"Experiment has not completed.",
@@ -180,6 +181,9 @@ def report(eid,revision,section,offset):
         elif section=="groups":
             meta[section]={k:v[offset:offset+100] for k,v in payload[section].items()}
             meta["next_offset"]=offset+100 if any(len(v)>offset+100 for v in payload[section].values()) else None
+        elif section=="risk":
+            rows=payload["risk"]
+            meta.update(risk=rows[offset:offset+20],next_offset=offset+20 if len(rows)>offset+20 else None)
         elif section=="evidence":meta[section]=payload[section]
         else:
             size=20 if section=="trades" else 50
