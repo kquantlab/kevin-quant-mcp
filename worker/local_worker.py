@@ -1,5 +1,22 @@
 """V4.1.2 Windows worker. Read-only research and separately approved note append."""
 import argparse
+import logging
+from logging.handlers import RotatingFileHandler
+
+log=logging.getLogger("quant.worker")
+
+
+def start_logging():
+    folder=Path(os.getenv("LOCALAPPDATA",Path.home()))/"KevinQuantV23"/"diagnostics"
+    folder.mkdir(parents=True,exist_ok=True)
+    handler=RotatingFileHandler(folder/"runtime.log",maxBytes=2000000,backupCount=4,encoding="utf8")
+    formatter=logging.Formatter("%(asctime)sZ pid=%(process)d %(message)s")
+    formatter.converter=time.gmtime
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.info("starting Worker 4.1.2")
+
 import json
 import os
 import re
@@ -98,7 +115,7 @@ def connect(base,key):
         req=urllib.request.Request(base+"/worker/"+action,json.dumps(data,ensure_ascii=False).encode(),
                                    {"X-Worker-Key":key,"Content-Type":"application/json"})
         try:
-            with opener.open(req,timeout=18) as res:
+            with opener.open(req,timeout=75 if action=="verify" else 18) as res:
                 return json.loads(res.read(200000))
         except urllib.error.HTTPError as exc:
             try:
@@ -117,22 +134,26 @@ def once(root,post):
     job=post("poll")
     if not job or job["until"]<=time.time():
         return False
+    trace=job.get("trace_id","legacy")
+    log.info("received tool=%s trace_id=%s",job["tool"],trace)
     try:
         result=execute(root,job["tool"],job["args"],note_grant=job.get("note_grant",False),grant=job.get("grant"))
         json.dumps(result,allow_nan=False)
         reply={"id":job["id"],"ok":True,"data":result}
     except Exception as exc:
         error=rr.failure(exc,job["args"])
-        if job["tool"] in ("lab_report","lab_validate","get_equity_curve","list_directory"):
-            reply={"id":job["id"],"ok":True,"data":error}
-        else:reply={"id":job["id"],"ok":False}
+        reply={"id":job["id"],"ok":True,"data":error}
     post("result",reply)
+    err=reply["data"].get("error")
+    log.info("returned tool=%s trace_id=%s status=%s error_trace=%s",job["tool"],trace,
+             err.get("code") if isinstance(err,dict) else ("rejected" if err else "ok"),
+             err.get("trace_id") if isinstance(err,dict) else "-")
     return True
 
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["run","pair","diagnose","revoke","check"])
+    parser.add_argument("mode",choices=["run","verify","pair","diagnose","revoke","check"])
     mode=parser.parse_args().mode
     root=DEFAULT_ROOT
     if mode=="check":
@@ -141,6 +162,16 @@ def main():
         print("S6:",s6_reader.read("system_status",{}))
         return
     post=connect(os.environ["KEVIN_URL"],os.environ.pop("KEVIN_SECRET"))
+    if mode=="verify":
+        failed=False
+        for tool in ("system_status","lab_capabilities","budget_status","resource_status",
+                     "queue_status","lab_history","get_research_memory"):
+            result=post("verify",tool)
+            print(tool,json.dumps(result),flush=True)
+            if not result.get("ok"):
+                failed=True
+                if result["error"]["code"] in {"WORKER_TIMEOUT","SESSION_ENDED"}:break
+        return int(failed)
     if mode=="diagnose":
         print("Worker authentication and Redis roundtrip:",post("diagnose")["storage"])
         return
@@ -154,6 +185,7 @@ def main():
         return
     print("V4.1.2 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
+    start_logging()
     delay=12
     while not stop.exists():
         try:
@@ -161,7 +193,8 @@ def main():
             delay=12
             time.sleep(0.3 if worked else delay)
         except (OSError,ValueError,KeyError,TypeError) as exc:
-            delay=min(delay*2,300)
+            log.exception("poll/result failed")
+            delay=min(delay*2,60)
             print("Retry in",delay,"seconds. Status:",getattr(exc,"code","network/configuration"),flush=True)
             for _ in range(delay):
                 if stop.exists():
@@ -171,6 +204,6 @@ def main():
 
 if __name__=="__main__":
     try:
-        main()
+        raise SystemExit(main())
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"HTTP {exc.code}: {exc.reason}") from None

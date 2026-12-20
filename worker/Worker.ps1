@@ -1,4 +1,4 @@
-param([ValidateSet('setup','key','check','diagnose','pair','run','stop','revoke','autostart','disable')][string]$Mode='run')
+param([ValidateSet('setup','key','check','verify','diagnose','pair','run','stop','revoke','autostart','disable')][string]$Mode='run')
 $ErrorActionPreference='Stop'
 $dir=Join-Path $env:LOCALAPPDATA 'KevinQuantV23'
 $file=Join-Path $dir 'worker.json'

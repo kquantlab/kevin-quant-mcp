@@ -119,6 +119,8 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
     os.environ["LOCALAPPDATA"]=tmp
     out.mkdir(parents=True,exist_ok=True)
     (out/"tools.json").write_text(json.dumps(tools,indent=2,ensure_ascii=False),encoding="utf8")
+    assert c.post("/worker/verify",json="system_status").status_code==401
+    assert post("verify","unknown")["error"]["code"]=="INVALID_PROBE"
     thread.start()
     def invoke(tool,**kwargs):
         assert tool in {"lab_report","get_equity_curve","list_directory","lab_history","get_research_memory","lab_compare","lab_validate"}
@@ -126,6 +128,14 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
         assert not reply.get("isError"),reply
         return reply["structuredContent"]
     try:
+        for name in ("system_status","lab_capabilities","budget_status","queue_status","resource_status","lab_history","get_research_memory"):
+            probe=post("verify",name)
+            assert probe.get("ok") and probe["trace_id"],probe
+            response=use(name,**({"experiment_id":"E000"} if name=="get_research_memory" else {}))["structuredContent"]
+            assert "error" not in response,response
+            print("PASS",name)
+        invalid=use("get_research_memory",offset=-1)["structuredContent"]["error"]
+        assert invalid["code"]=="INVALID_ARGUMENT" and invalid["trace_id"] and invalid["message"]
         for name in ("budget_status","queue_status","resource_status"):
             response=use(name)["structuredContent"]
             assert "error" not in response,response

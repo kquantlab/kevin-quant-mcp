@@ -1,5 +1,31 @@
 """Vercel ASGI entry point. No local paths or strategy code on the cloud host."""
 import asyncio
+import logging
+import traceback
+import uuid
+
+log=logging.getLogger("quant.runtime")
+
+
+class RelayFault(Exception):
+    def __init__(self,code,message):
+        self.code=code
+        super().__init__(message)
+
+
+def failure(exc,trace,tool):
+    if isinstance(exc,RelayFault):
+        code,message=exc.code,str(exc)
+    elif isinstance(exc,StorageError):
+        code,message="STORE_UNAVAILABLE","Check Redis connectivity and configuration."
+    else:
+        code,message="RELAY_ERROR","Check the server runtime log using trace_id."
+    # No request arguments, auth headers or remote exception text in logs.
+    frames=traceback.extract_tb(exc.__traceback__)
+    log.error("trace_id=%s tool=%s code=%s type=%s\n%s",trace,tool,code,type(exc).__name__,
+              "".join(traceback.format_list(frames)))
+    return dict(ok=False,error=dict(code=code,message=message,trace_id=trace))
+
 import hmac
 import json
 import os
@@ -28,16 +54,23 @@ def build(base, db, worker_secret):
     m = MCPServer("Kevin Quant Research V4.1.2",auth=owner.settings,auth_server_provider=owner)
 
     async def submit(tool, **args):
+        trace=uuid.uuid4().hex
+        try:
+            return await authorize(tool,args,trace)
+        except Exception as exc:
+            return failure(exc,trace,tool)
+
+    async def authorize(tool,args,trace):
         if len(json.dumps(args,ensure_ascii=False).encode())>(16000 if tool=="save_research_note" else 4096) or not 0<=args.get("offset",0)<=16000000:
-            raise ValueError("Invalid request size or offset")
+            raise RelayFault("INVALID_ARGUMENT","Invalid request size or offset")
         sid = await db.get("session")
         token=get_access_token()
         if not token or not sid or token.subject!=sid:
-            raise ValueError("Session ended")
+            raise RelayFault("SESSION_ENDED","Session ended")
         if tool not in {"list_research","read_script","inspect_results"} and not sid.startswith("s6:"):
-            raise ValueError("Reconnect and approve S6 read access before querying SQLite")
+            raise RelayFault("SCOPE_REQUIRED","Reconnect and approve S6 read access before querying SQLite")
         if tool=="save_research_note" and (MEMORY not in token.scopes or not sid.startswith("s6:notes:")):
-            raise ValueError("Reconnect with research.memory and approve S6 note append")
+            raise RelayFault("SCOPE_REQUIRED","Reconnect with research.memory and approve S6 note append")
         grant=None
         if tool in ("list_directory","inspect_project","find_files","get_file_hash"):
             grant=FILES
@@ -49,23 +82,33 @@ def build(base, db, worker_secret):
             grant=LAB
             if tool in ("lab_start","lab_cancel","lab_restore","lab_matrix") and not (
                     RUN in token.scopes and MEMORY in token.scopes and sid.startswith("s6:notes:")):
-                raise ValueError("Approve backtest and memory")
+                raise RelayFault("SCOPE_REQUIRED","Approve backtest and memory")
         if grant and grant not in token.scopes:
-            raise ValueError("Reconnect and approve "+grant)
+            raise RelayFault("SCOPE_REQUIRED","Reconnect and approve "+grant)
+        return await relay(tool,args,sid,grant,trace)
+
+    async def relay(tool,args,sid,grant,trace):
         job_id = secret()
-        if not sid or not await db.enqueue(dict(id=job_id,tool=tool,args=args,grant=grant,
+        log.info("submitted trace_id=%s tool=%s",trace,tool)
+        if not sid or not await db.enqueue(dict(id=job_id,trace_id=trace,tool=tool,args=args,grant=grant,
                                                 until=int(time.time())+24,session=sid)):
-            raise ValueError("Session unavailable or queue full")
+            raise RelayFault("QUEUE_FULL","Session unavailable or queue full")
         for _ in range(22):
             await asyncio.sleep(1)
             result = await db.get("result",job_id,take=True)
             if result is not None:
                 if sid!=await db.get("session"):
-                    raise ValueError("Session ended")
+                    raise RelayFault("SESSION_ENDED","Session ended")
                 if not result.get("ok"):
-                    raise ValueError("Worker refused this file, member or argument")
-                return result["data"]
-        raise ValueError("Worker offline or slow. Start the Windows Worker and retry.")
+                    raise RelayFault("WORKER_REJECTED","Worker refused this file, member or argument")
+                data=result["data"]
+                if isinstance(data.get("error"),str):
+                    code=data["error"]
+                    if not re.fullmatch("[A-Z_0-9]{1,60}",code):code="WORKER_REJECTED"
+                    return {**data,"ok":False,"error":{"code":code,"message":"Worker returned "+code,"trace_id":trace}}
+                log.info("returned trace_id=%s tool=%s",trace,tool)
+                return data
+        raise RelayFault("WORKER_TIMEOUT","Worker offline or slow. Start the Windows Worker and retry.")
 
     @m.tool(annotations=READ)
     async def list_research(prefix:str="v")->dict:
@@ -86,6 +129,7 @@ def build(base, db, worker_secret):
     async def system_status()->dict:
         """Check the local S6 SQLite index, version, experiment and revision counts. No files or secrets."""
         result=await submit("system_status")
+        if "error" in result:return result
         token=get_access_token()
         result["files_authorized"]=bool(token and FILES in token.scopes)
         result["backtest_authorized"]=bool(token and RUN in token.scopes)
@@ -285,6 +329,40 @@ def build(base, db, worker_secret):
             if await db.get("probe",test_key,take=True)!="ok":
                 return answer({"error":"redis_roundtrip"},503)
             return answer({"storage":"ok"})
+        if action=="verify":
+            # Authenticated operator health check. Fixed read-only probes only.
+            # Never return notes, trade data, paths or report bodies.
+            probes={"system_status":{}, "lab_capabilities":{}, "budget_status":{},
+                    "resource_status":{}, "queue_status":{}, "lab_history":{"experiment_id":""},
+                    "get_research_memory":{"experiment_id":"E000","revision":0,"keyword":"","offset":0,"limit":5}}
+            trace=uuid.uuid4().hex
+            tool="verify"
+            try:
+                name=await request.json()
+                if not isinstance(name,str) or name not in probes:
+                    raise RelayFault("INVALID_PROBE","Unsupported read-only probe.")
+                tool=name
+                sid=await db.get("session")
+                if not sid or not sid.startswith("s6:"):
+                    raise RelayFault("SESSION_ENDED","Reconnect S6 in ChatGPT.")
+                data=await relay(tool,probes[tool],sid,None if tool=="get_research_memory" else LAB,trace)
+                if "error" in data:return answer({"ok":False,"error":{k:data["error"][k] for k in ("code","message","trace_id")}})
+                if tool in ("lab_history","get_research_memory"):
+                    summary={"rows":len(data["rows"])}
+                elif tool=="lab_capabilities":
+                    summary={"fields":sorted(data)}
+                elif tool=="system_status":
+                    summary={"worker_version":data["worker_version"]}
+                elif tool=="queue_status":
+                    summary={k:data[k] for k in ("waiting_batches","legacy_running","parallelism","max_batches")}
+                    summary["active"]=data["active_batch"] is not None
+                else:
+                    summary=data
+                return answer(dict(ok=True,trace_id=trace,summary=summary))
+            except Exception as exc:
+                body=failure(exc,trace,tool)
+                body["stack"]=[(os.path.basename(f.filename),f.lineno,f.name) for f in traceback.extract_tb(exc.__traceback__)]
+                return answer(body)
         if action=="pair":
             pin, generation = secret(), secret()
             await db.put("generation","",generation,900)
@@ -295,9 +373,12 @@ def build(base, db, worker_secret):
                 await db.delete(bucket)
             return answer({"revoked":True})
         if action=="poll":
-            job=await db.pop()
-            if not job or job["until"]<=time.time() or job["session"]!=await db.get("session"):
-                return answer(None)
+            # Drain stale entries without imposing an idle polling delay on each.
+            for _ in range(8):
+                job=await db.pop()
+                if not job:return answer(None)
+                if job["until"]>time.time() and job["session"]==await db.get("session"):break
+            else:return answer(None)
             if job["tool"]=="save_research_note":
                 if not job["session"].startswith("s6:notes:"):
                     return answer(None)
