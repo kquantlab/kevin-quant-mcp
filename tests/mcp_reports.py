@@ -8,11 +8,13 @@ root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/"cloud"),str(root/"worker")]
 from app import build
 from store import Store
+import autonomous
 from local_worker import once,execute
 import lab, s6_reader, project_files, backtest_jobs
 import os
 write_mode=True
 scope="research.read research.memory research.files research.backtest research.lab" if write_mode else "research.read"
+if "--autonomous" in sys.argv:scope+=" research.autonomous"
 logging.disable(logging.CRITICAL)
 
 base="https://sample.vercel.app"
@@ -66,7 +68,7 @@ with new() as c:
         assert denied.status_code==403
     assert pin
     def approve(pin):
-        return c.post(path,data={"pin":pin,"memory":"yes","files":"yes","backtest":"yes","lab":"yes"},headers={"Origin":base})
+        return c.post(path,data={"pin":pin,"memory":"yes","files":"yes","backtest":"yes","lab":"yes","auto":"yes"},headers={"Origin":base})
     assert approve("wrong").status_code==403
     r=approve(pin)
     assert r.status_code==303,r.text
@@ -81,8 +83,8 @@ with new() as c:
     token=r.json()["access_token"]
     headers["Authorization"]="Bearer "+token
     tools=call("tools/list")["tools"]
-    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | project_files.TOOLS | lab.READ | lab.WRITE | backtest_jobs.TOOLS | {"save_research_note","get_research_memory"}
-    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}==lab.WRITE | {"save_research_note","run_backtest","cancel_job"}
+    assert {t["name"] for t in tools}=={"list_research","inspect_results","read_script"} | s6_reader.TOOLS | project_files.TOOLS | lab.READ | lab.WRITE | autonomous.READ | autonomous.WRITE | backtest_jobs.TOOLS | {"save_research_note","get_research_memory"}
+    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]}==lab.WRITE | autonomous.WRITE | {"save_research_note","run_backtest","cancel_job"}
     def use(name,**args):
         r=call("tools/call",dict(name=name,arguments=args))
         if r.get("isError") or "structuredContent" in r:
@@ -93,7 +95,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==38
+    assert len(call("tools/list")["tools"])==61
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -121,6 +123,10 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
     (out/"tools.json").write_text(json.dumps(tools,indent=2,ensure_ascii=False),encoding="utf8")
     assert c.post("/worker/verify",json="system_status").status_code==401
     assert post("verify","unknown")["error"]["code"]=="INVALID_PROBE"
+    if "--autonomous" in sys.argv:
+        autonomous.HOME=directory/"lab5"
+        autonomous.DB=autonomous.HOME/"test.db"
+        autonomous.setup()
     thread.start()
     def invoke(tool,**kwargs):
         assert tool in {"lab_report","get_equity_curve","list_directory","lab_history","get_research_memory","lab_compare","lab_validate"}
@@ -134,6 +140,33 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             response=use(name,**({"experiment_id":"E000"} if name=="get_research_memory" else {}))["structuredContent"]
             assert "error" not in response,response
             print("PASS",name)
+        if "--autonomous" in sys.argv:
+            assert use("system_status")["structuredContent"]["autonomous_authorized"]
+            assert use("list_engines")["structuredContent"]["total"]==3
+            assert post("verify","verify_engine")["summary"]["verified"]
+            assert post("verify","search_research_files")["summary"]["registered"]
+            found=use("search_research_files",keyword="v114a_native")["structuredContent"]["rows"][0]
+            assert "native" in use("read_research_file",file_id=found["file_id"])["structuredContent"]["rows"]
+            eid="R_TEST_AUTH"
+            assert use("create_experiment",experiment_id=eid,engine="PYTHON",hypothesis="test",window="anchor",parameters={})["structuredContent"]["revision"]==0
+            script=use("write_research_script",experiment_id=eid,base_revision=0,source="print(123)")["structuredContent"]
+            assert use("read_experiment_code",experiment_id=eid,revision=1)["structuredContent"]["sha256"]==script["sha256"]
+            print("PASS new V5 scope, tools, registry, manifests, isolated draft")
+            if "--docker" in sys.argv:
+                source="import json\nprint(json.dumps({'metrics':{'probe':42}}))"
+                patch=use("write_research_script",experiment_id=eid,base_revision=1,source=source)["structuredContent"]
+                valid=use("validate_script",experiment_id=eid,revision=2)["structuredContent"]
+                assert valid.get("valid"),valid
+                launch=use("run_experiment",experiment_id=eid,revision=2,request_id="DOCKER_ONLY_TEST",expected_sha256=patch["sha256"])["structuredContent"]
+                assert "job_id" in launch,launch
+                for i in range(40):
+                    job=use("experiment_status",job_id=launch["job_id"])["structuredContent"]
+                    if job.get("status") not in ("running","queued"):break
+                assert job.get("metrics")=={"probe":42},job
+                print("PASS MCP to isolated Docker, synthetic metrics")
+        else:
+            assert use("list_engines")["structuredContent"]["error"]["code"]=="SCOPE_REQUIRED"
+            print("PASS old token not upgraded")
         invalid=use("get_research_memory",offset=-1)["structuredContent"]["error"]
         assert invalid["code"]=="INVALID_ARGUMENT" and invalid["trace_id"] and invalid["message"]
         for name in ("budget_status","queue_status","resource_status"):

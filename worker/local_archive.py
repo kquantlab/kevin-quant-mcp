@@ -142,6 +142,9 @@ def snapshot(root,jobs):
             outputs(folder/"results",hashes)
             yield "replays/"+folder.name,dict(output_reference="E000/r001"),{"status.json":encoded(job)}
 
+    import autonomous
+    yield from autonomous.records()
+
 
 def sync(root,jobs,hashes=None):
     dest=root/"research-archive"

@@ -100,7 +100,7 @@ def audit(git,head,expected):
         if line.startswith("commit:"):
             require(len(line[7:].split())<=1,"MERGE_HISTORY")
         elif line.startswith("Archive "):
-            require(re.fullmatch(r"Archive (?:E\d+/r\d+(?: [0-9a-f]{10})?|memory/note-\d+|replays/[0-9a-f]{32})",line),"BAD_SUBJECT")
+            require(re.fullmatch(r"Archive (?:E\d+/r\d+(?: [0-9a-f]{10})?|memory/note-\d+|replays/[0-9a-f]{32}|v5/[0-9a-f]{32}|v5-note/[a-f0-9]{64})",line),"BAD_SUBJECT")
         else:
             require(line.startswith("A\t") and line[2:] not in seen,"NON_APPEND_HISTORY")
             seen.add(line[2:])
