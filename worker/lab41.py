@@ -108,7 +108,7 @@ def compare(c,ids):
 
 def read(tool,plans=None,start=None,end=None,experiment_ids=None,offset=0):
     if tool=="lab_capabilities":
-        return dict(version="4.3",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
+        return dict(version="4.3.1",engine="V112 H30 V5",defaults=h.DEFAULT,dates=["2020-01-02",h.DEFAULT["end"]],
                     capital=[100,100000000],exposure_pct=[10,95],attribution=0,
                     account_risk=dict(variant=rv.VARIANT,risk_basis=rv.BASIS,
                         risk_budget_pct="0 disables; (0,100] percentage points, no default",

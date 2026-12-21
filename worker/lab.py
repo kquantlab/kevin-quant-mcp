@@ -13,7 +13,7 @@ import s6_reader, resources
 
 EXTRA={"lab_validate","lab_compare","lab_data_coverage","lab_capabilities"}
 STATUS={"budget_status","resource_status","queue_status"}
-READ=STATUS|EXTRA|{"lab_history","lab_report"}
+READ=STATUS|EXTRA|{"lab_history","lab_report","lab_trace_trade"}
 WRITE={"lab_matrix","lab_start","lab_cancel","lab_restore"}
 ACTIVE={}
 def db(write=False):
@@ -309,10 +309,14 @@ def start(plans,request_id,restore=0,policy="all",matrix=False):
                 raise
         return dict(batch=key,queue_position=len(BATCHES),rows=list(map(public,rows)))
 
-def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=None,request_id="",batch="",policy="all",start_date=None,end=None,experiment_ids=None):
+def dispatch(tool,experiment_id="",revision=0,section="summary",offset=0,plans=None,request_id="",batch="",policy="all",start_date=None,end=None,experiment_ids=None,symbol=None,entry_date=None):
     if tool=="budget_status":return budget()
     if tool=="queue_status":return queue_status()
     if tool=="resource_status":return resources.status()
+    if tool=="lab_trace_trade":
+        import stop_audit, report_reader as rr
+        return rr.guard(lambda:stop_audit.trace(experiment_id,revision,symbol,entry_date,offset),
+                        dict(experiment_id=experiment_id,revision=revision))
     if tool=="lab_report":
         import report_reader as rr
         fields=dict(experiment_id=experiment_id,revision=revision,section=section)

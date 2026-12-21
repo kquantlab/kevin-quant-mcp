@@ -20,6 +20,7 @@ SCHEMA={
  SUMMARY:"actual_start actual_end initial_capital final_wealth total_return_pct profit max_drawdown_pct",
 }
 MESSAGES={
+ "TRADE_NOT_FOUND":"Closed trade or entry not found for this symbol and date.",
  "LAB_ACCESS_REQUIRED":"Approve research.lab to append Lab notes.",
  "EXPERIMENT_NOT_FOUND":"Experiment not found in authorized sources.",
  "REVISION_NOT_FOUND":"Requested revision does not exist.",

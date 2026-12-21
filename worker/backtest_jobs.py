@@ -11,7 +11,7 @@ LOCK=threading.RLock()
 ACTIVE={}
 OWNER=os.urandom(12).hex()
 
-def snapshot(root,stage,cancel):
+def snapshot(root,stage,cancel,*,capture=None):
     b=root/"baseline/V112_H30"
     files=[root/"run_frozen.py",root/"reports/E000_files.csv",*b.glob("*.py"),
            *(b/"frozen_v112").glob("*.csv"),*(root/"data").rglob("*.csv")]
@@ -22,6 +22,7 @@ def snapshot(root,stage,cancel):
         if src.resolve()!=root.resolve()/rel or src.stat().st_size>16000000:
             raise ValueError("unsafe input")
         data=src.read_bytes()
+        if capture is not None and rel.as_posix() in capture:capture[rel.as_posix()]=data
         h.update(rel.as_posix().encode()+b'\0'+hashlib.sha256(data).digest())
         if stage is None:continue
         dest=stage/rel

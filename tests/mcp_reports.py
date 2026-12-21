@@ -93,7 +93,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==37
+    assert len(call("tools/list")["tools"])==38
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -141,6 +141,27 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             assert "error" not in response,response
             print("PASS",name,response)
         assert post("verify","lab_validate")["summary"]["valid"] is True
+        if "--audit431" in sys.argv:
+            assert all(post("verify","lab_trace_trade")["summary"].values())
+            for probe in ("read_script","read_wrapper"):
+                assert post("verify",probe)["summary"]["nonempty"]
+            q=dict(experiment_id="E018",revision=1,symbol="FSLY",entry_date="2026-04-07")
+            def audit_call(tool,**params):
+                reply=use(tool,**params)
+                assert "structuredContent" in reply,reply
+                return reply["structuredContent"]
+            d=audit_call("lab_trace_trade",**q)
+            assert d.get("reconciled") and d["first_low_touch"]=="2026-04-09" and d["exit_signal_date"]=="2026-04-10",d.get("error",d.get("checks"))
+            assert d["explicit_costs"]==5.5 and abs(d["net"]+4772.253077983854)<1e-6
+            (out/"fsly.json").write_text(json.dumps(d,indent=2,allow_nan=False),encoding="utf8")
+            for filename,key in [(d["source"],"source"),("experiments/E018/r001/experiment.py","wrapper")]:
+                file=audit_call("read_script",filename=filename)
+                assert file.get("sha256")==d["sha256"][key] and file["text"],file.get("error")
+            for path in ("../worker.json","experiments/E018/r002/experiment.py","v172a_nonexistent.py"):
+                assert audit_call("read_script",filename=path)["error"]["code"] in {"ACCESS_DENIED","REVISION_NOT_FOUND","ARTIFACT_MISSING"}
+            for field,val,error in [("symbol","../FSLY","INVALID_REQUEST"),("revision",999,"REVISION_NOT_FOUND"),("entry_date","2026-04-08","TRADE_NOT_FOUND")]:
+                assert audit_call("lab_trace_trade",**{**q,field:val})["error"]["code"]==error
+            print("PASS authenticated MCP FSLY, script hash, path, revision and trade guards")
         check_reports.run(invoke,out)
         if "--phase-b" in sys.argv:
             import sqlite3

@@ -1,4 +1,4 @@
-"""V4.3 Windows worker. Read-only research and separately approved note append."""
+"""V4.3.1 Windows worker. Read-only research and separately approved note append."""
 import argparse
 import logging
 from logging.handlers import RotatingFileHandler
@@ -15,7 +15,7 @@ def start_logging():
     handler.setFormatter(formatter)
     log.addHandler(handler)
     log.setLevel(logging.INFO)
-    log.info("starting Worker 4.3")
+    log.info("starting Worker 4.3.1")
 
 import json
 import os
@@ -79,6 +79,13 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
         if tool=="system_status":
             data["archive"]=local_archive.status()
         return data
+    if tool=="read_script":
+        if type(args.get("offset",0))!=int or not 0<=args.get("offset",0)<=LIMIT:
+            return rr.failure(rr.Fault("INVALID_REQUEST"),{})
+        name=args.get("filename")
+        if not isinstance(name,str) or not NAME.fullmatch(name) or not name.endswith(".py"):
+            import stop_audit
+            return rr.guard(lambda:stop_audit.script(name,args.get("offset",0),grant),{})
     files=catalog(root)
     offset=args.get("offset",0)
     if type(offset) is not int or not 0<=offset<=LIMIT:
@@ -86,7 +93,8 @@ def execute(root,tool,args,*,note_grant=False,grant=None):
     if tool=="list_research" and args.keys()<={"prefix"}:
         return {"files":[n for n in files if n.startswith(args.get("prefix","v").lower())]}
     if tool=="read_script" and args.keys()<={"filename","offset"}:
-        path=files[args["filename"]]
+        path=files.get(args["filename"])
+        if path is None:return rr.failure(rr.Fault("ARTIFACT_MISSING"),{})
         if path.suffix==".py":
             with path.open("rb") as f:
                 return page(read(f),offset)
@@ -173,9 +181,12 @@ def main():
     if mode=="verify":
         failed=False
         for tool in ("system_status","lab_capabilities","budget_status","resource_status",
-                     "queue_status","lab_history","get_research_memory","lab_validate"):
+                     "queue_status","lab_history","get_research_memory","lab_validate","lab_trace_trade","read_script","read_wrapper"):
             result=post("verify",tool)
             print(tool,json.dumps(result),flush=True)
+            if result.get("ok") and any(v is False for v in result["summary"].values() if tool in
+                    ("lab_trace_trade","read_script","read_wrapper","lab_validate")):
+                failed=True
             if not result.get("ok"):
                 failed=True
                 if result["error"]["code"] in {"WORKER_TIMEOUT","SESSION_ENDED"}:break
@@ -191,7 +202,7 @@ def main():
     if mode=="revoke":
         print("Revoked:",post("revoke")["revoked"])
         return
-    print("V4.3 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
+    print("V4.3.1 Worker running (notes require separate consent); Ctrl+C stops polling.",flush=True)
     stop=Path(os.environ["KEVIN_STOP"])
     start_logging()
     local_archive.start(allow_backup=True)
