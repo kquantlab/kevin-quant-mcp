@@ -3,6 +3,9 @@ import difflib,json,math,os,re,shutil,sqlite3,tempfile,threading,time,uuid
 from contextlib import contextmanager,closing
 from pathlib import Path
 import archive_push, backtest_jobs as jobs, local_archive, resources, s6_reader
+import v5_r2 as r2
+import v5_r2_reconstructed as proxy
+R2_ENGINES={r2.ENGINE:r2,proxy.ENGINE:proxy}
 import v5_anchor as anchor, v5_box as box, v5_catalog as cat
 from v5_anchor import sha,require
 
@@ -10,6 +13,9 @@ HOME=box.HOME
 DB=HOME/"lab.sqlite3"
 READ=set("search_research_files read_research_file inspect_archive list_engines inspect_engine verify_engine read_experiment_code diff_experiment_code experiment_status experiment_logs experiment_results compare_runs research_history".split())
 WRITE=set("refresh_catalog register_engine create_experiment write_research_script patch_experiment_code validate_script run_experiment cancel_experiment archive_experiment record_finding".split())
+import registry as reg, research_output as artifacts
+READ.update(reg.READ)
+WRITE.update(reg.WRITE)
 KEY="v5-sandbox"
 QUEUE={}
 LOCK=threading.RLock()
@@ -33,6 +39,8 @@ def setup():
             obj=json.loads(body)
             if obj["status"] in ("running","queued"):
                 obj.update(status="interrupted")
+                if obj["spec"].get("dataset_id"):
+                    obj.update(evidence=artifacts.seal(job_dir(key)),finding=artifacts.finding("interrupted"))
                 c.execute("UPDATE runs SET body=? WHERE id=?",(dump(obj),key))
 @contextmanager
 def database(write=False):
@@ -62,7 +70,9 @@ def update(key,**data):
         obj.update(data)
         c.execute("UPDATE runs SET body=? WHERE id=?",(dump(obj),key))
 def engines(c):
-    return {BASE:dict(kind="legacy",pin=jobs.PIN,tool="lab_validate"),
+    return {proxy.ENGINE:dict(kind='reconstructed_replay',windows=[proxy.WINDOW],research_only=True,requires='verify_engine',original_snapshot_verified=False),
+            r2.ENGINE:dict(kind="frozen_replay",windows=[r2.WINDOW],research_only=True,requires="verify_engine"),
+            BASE:dict(kind="legacy",pin=jobs.PIN,tool="lab_validate"),
             anchor.ENGINE:dict(kind="frozen_replay",pin=anchor.PIN,windows=list(WINDOWS),research_only=True),
             CUSTOM:dict(kind="draft",sandbox="Docker",snapshot=anchor.PIN),
             **{k:json.loads(v) for k,v in c.execute("SELECT id,body FROM objects WHERE kind='engine'")}}
@@ -82,7 +92,7 @@ def status():
 
 def history(c,offset):
     rows=[info(k,json.loads(b)) for k,b in c.execute("SELECT id,body FROM runs ORDER BY rowid DESC")]
-    return cat.page(rows,offset)
+    return reg.page(rows,offset)
 def job_dir(key):
     require(re.fullmatch("[0-9a-f]{32}",key),"JOB")
     folder=HOME/"runs"/key
@@ -109,7 +119,23 @@ def execute_job(key,cancel):
     folder.mkdir(exist_ok=False,parents=True)
     update(key,status="running")
     resources.admit(cancel,extra=folder)
-    if src is None:
+    if spec["engine"] in R2_ENGINES:
+        result=R2_ENGINES[spec["engine"]].run(folder,spec,cancel)
+    elif spec.get("dataset_id"):
+        require(sha(src.encode())==spec["sha256"],"CODE_HASH")
+        with tempfile.TemporaryDirectory(prefix="quant_data_") as tmp:
+            inputs=Path(tmp).resolve()
+            with database() as c:
+                require(reg.bind(c,spec,inputs)==spec["pins"],"INPUT_CHANGED")
+                reg.gate(c,spec)
+                plan=reg.fetch(c,"plan",spec["plan_id"],spec["plan_revision"]) if spec.get("plan_id") else None
+            if cancel.is_set():raise InterruptedError
+            reply=box.execute(artifacts.wrap(src),cancel,inputs,spec,log=folder/"terminal.log",expected=spec["image"],artifacts=True)
+            result=artifacts.finish(folder,reply,plan)
+            m=result["metrics"]
+            require(type(m)==dict and 0<len(m)<=40 and all(re.fullmatch("[a-zA-Z0-9_]{1,48}",k)
+                and type(v) in (int,float) and math.isfinite(v) for k,v in m.items()),"RESULT_METRICS")
+    elif src is None:
         result=anchor.run(folder,spec["window"],cancel)
         require(result["identical"],"CONTROL_MISMATCH")
     else:
@@ -127,7 +153,8 @@ def execute_job(key,cancel):
     require(len(raw)<=1000000,"RESULT_TOO_LARGE")
     if cancel.is_set():raise InterruptedError
     (folder/"result.json").write_bytes(raw)
-    update(key,status="completed",metrics=result["metrics"],result_sha256=sha(raw),finished=int(time.time()))
+    extra={"evidence":artifacts.seal(folder),"finding":artifacts.finding("completed",result=result)} if spec.get("dataset_id") else {}
+    update(key,**extra,status="completed",metrics=result["metrics"],result_sha256=sha(raw),finished=int(time.time()))
     local_archive.notify()
 
 def drain():
@@ -143,7 +170,11 @@ def drain():
             execute_job(key,event)
         except Exception as exc:
             reason=str(exc) if type(exc)==ValueError and re.fullmatch("[A-Z_]+",str(exc)) else type(exc).__name__
-            update(key,status="cancelled" if isinstance(exc,InterruptedError) else "failed",reason=reason)
+            with database() as c:modern=getrun(c,key)["spec"].get("dataset_id")
+            extra={"evidence":artifacts.seal(job_dir(key)),"finished":int(time.time())} if modern else {}
+            if modern:extra["finding"]=artifacts.finding("cancelled" if isinstance(exc,InterruptedError) else "failed",reason)
+            update(key,status="cancelled" if isinstance(exc,InterruptedError) else "failed",reason=reason,**extra)
+            if modern:local_archive.notify()
             with jobs.LOCK:
                 if not isinstance(exc,InterruptedError):
                     for item in QUEUE.values():item.set()
@@ -157,7 +188,12 @@ def start(eid,revision,request_id,expected_sha256):
     with jobs.LOCK:
         with database(True) as c:
             draft=get(c,"draft",eid)
-            if draft["engine"]==anchor.ENGINE:
+            if draft["engine"] in R2_ENGINES:
+                cfg,_=R2_ENGINES[draft["engine"]].inspect()
+                require(cfg["ready"],cfg.get("reason","CONTROL_NOT_READY"))
+                require(revision==0 and expected_sha256==cfg["pin"],"CONTROL_PIN")
+                pin,image=cfg["pin"],cfg["image"]
+            elif draft["engine"]==anchor.ENGINE:
                 require(revision==0 and expected_sha256==anchor.PIN,"CONTROL_PIN")
                 pin=anchor.PIN
                 image=None
@@ -166,12 +202,22 @@ def start(eid,revision,request_id,expected_sha256):
                 pin=src["sha256"]
                 image=box.image()
                 require(pin==expected_sha256 and get(c,"valid",pin+"/"+image)["valid"],"VALIDATE_FIRST")
-            spec=dict(**draft,revision=revision,sha256=pin,image=image,inputs=anchor.PIN)
+            spec=dict(**draft,revision=revision,sha256=pin,image=image,inputs=pin if draft["engine"] in R2_ENGINES else anchor.PIN)
+            if draft.get("dataset_id"):
+                require(reg.enabled(),"REGISTRY_NOT_ENABLED")
+                require(reg.bind(c,draft)==draft["pins"],"INPUT_CHANGED")
+                reg.gate(c,draft)
+                spec.update(inputs=reg.digest(draft["pins"]),audit=reg.static(src["source"]))
             design=sha(encode(spec))
             old=c.execute("SELECT id,design FROM runs WHERE id=?",(key,)).fetchone()
             if old:
                 require(old[1]==design,"REQUEST_CONFLICT")
                 return dict(duplicate=True,**info(key,getrun(c,key)))
+            if draft["engine"] in R2_ENGINES:
+                for prior,body in c.execute("SELECT id,body FROM runs"):
+                    prev=json.loads(body)["spec"]
+                    if prev["engine"]==draft["engine"] and prev["sha256"]==pin:
+                        return dict(duplicate=True,**info(prior,getrun(c,prior)))
             done=c.execute("SELECT id FROM runs WHERE design=?",(design,)).fetchone()
             if done:return dict(duplicate=True,**info(done[0],getrun(c,done[0])))
             require(not jobs.ACTIVE.keys()-{KEY} and not resources.stopping(),"BUSY")
@@ -185,6 +231,7 @@ def start(eid,revision,request_id,expected_sha256):
         return info(key,row)
 
 def files(c,key,row):
+    if row["spec"].get("dataset_id"):return artifacts.archive(c,key,row,job_dir(key))
     data=(job_dir(key)/"result.json").read_bytes()
     require(sha(data)==row["result_sha256"],"RESULT_HASH")
     spec=row["spec"]
@@ -199,6 +246,12 @@ def files(c,key,row):
             b=(job_dir(key)/"output"/name).read_bytes()
             require(sha(b)==digest,"CSV_HASH")
             output["output/"+name]=b
+    if spec["engine"] in R2_ENGINES:
+        for n,digest in json.loads(data)["evidence"].items():
+            require(n in ("terminal.log","input_hashes.json","off_hashes.json","r2_hashes.json","off_diagnostics.json","r2_diagnostics.json"),"BAD_EVIDENCE")
+            b=r2.read(job_dir(key)/n)
+            require(sha(b)==digest,"EVIDENCE_HASH")
+            output[n]=b
     for raw in output.values():archive_push.scan(raw)
     return output
 def records():
@@ -206,18 +259,25 @@ def records():
     with database() as c:
         for key,b in c.execute("SELECT id,body FROM runs ORDER BY rowid"):
             row=json.loads(b)
-            if row["status"]=="completed":
+            if row["spec"].get("dataset_id") and row["status"] in ("failed","cancelled","interrupted"):
+                yield "v5/"+key,dict(status=row["status"]),files(c,key,row)
+            elif row["status"]=="completed":
                 yield "v5/"+key,dict(verified_result_hash=row["result_sha256"]),files(c,key,row)
         for k,b in c.execute("SELECT id,body FROM objects WHERE kind='note'"):
             yield "v5-note/"+k,dict(fingerprint=k),{"note.json":b.encode()}
 
 
 def action(tool,p):
+    if tool in reg.READ|reg.WRITE or (tool=="create_experiment" and p.get("dataset_id")):
+        require(reg.enabled(),"REGISTRY_NOT_ENABLED")
     offset=p.get("offset",0)
     eid=p.get("experiment_id")
     rev=p.get("revision")
     key=p.get("job_id")
     if eid is not None:clean(eid)
+    if tool=="import_dataset":return reg.enqueue_import(p)
+    if tool in reg.READ|reg.WRITE:
+        with database(tool in reg.WRITE) as c:return reg.action(c,tool,p)
     if tool=="search_research_files":return cat.search(**p)
     if tool=="read_research_file":return cat.read(**p)
     if tool=="inspect_archive":return cat.read(**p,listing=True)
@@ -237,6 +297,15 @@ def action(tool,p):
         result=box.execute(src["source"],threading.Event(),limit=12,expected=image)
         if result["valid"]:
             with database(True) as c:add(c,"valid",src["sha256"]+"/"+image,result)
+        with database() as c:
+            d=get(c,"draft",eid)
+            if d.get("dataset_id"):
+                require(reg.bind(c,d)==d["pins"],"INPUT_CHANGED")
+                result["static"]=reg.static(src["source"])
+                if d.get("strategy_id"):
+                    st=reg.fetch(c,"strategy",d["strategy_id"],d["strategy_revision"])
+                    result["imported_static"]=reg.static(reg.blob(st["source_sha256"]).decode("utf-8-sig"))
+                result["pins"]=d["pins"]
         return dict(sha256=src["sha256"],image=image,**result)
     with database(tool in WRITE) as c:
         if tool=="list_engines":return cat.page([dict(engine=k,**v) for k,v in engines(c).items()],offset)
@@ -244,6 +313,9 @@ def action(tool,p):
             name=p["engine"]
             item=engines(c).get(name)
             require(item,"ENGINE_NOT_FOUND")
+            if name in R2_ENGINES:
+                item,_=R2_ENGINES[name].inspect()
+                return dict(engine=name,**item)
             if name==anchor.ENGINE:
                 with anchor.archive() as z:
                     item["inputs"]={k:len(v) for k,v in json.loads(z.read("input_hashes.json")).items()}
@@ -263,24 +335,38 @@ def action(tool,p):
         if tool=="register_engine":
             name=p["engine"]
             require(re.fullmatch(r"P[A-Z0-9_]{3,40}",name) and name!=CUSTOM,"ENGINE_ID")
+            require(not get(c,"draft",eid).get("plan_id"),"PLAN_FROZEN")
             source=code(c,eid,rev)
             require(get(c,"valid",source["sha256"]+"/"+box.image())["valid"],"VALIDATE_FIRST")
             return add(c,"engine",name,dict(experiment_id=eid,revision=rev,pin=source["sha256"],kind="sandbox"))
         if tool=="create_experiment":
             name=p["engine"]
             require(name in engines(c) and name!=BASE,"USE_LAB_FOR_V112")
-            require(p["window"] in WINDOWS,"WINDOW")
+            if p.get("dataset_id"):
+                require(set(p)<=set("experiment_id engine window hypothesis parameters start end capital dataset_id dataset_revision strategy_id strategy_revision environment_id plan_id plan_revision baseline_job_id".split()),"INVALID_KEYS")
+                require(name==CUSTOM or engines(c)[name].get("kind")=="sandbox","FROZEN")
+                p=dict(p,window=p["start"]+"/"+p["end"])
+                p["pins"]=reg.bind(c,p)
+                if p.get("plan_id"):
+                    require(name==CUSTOM,"PLAN_ENGINE")
+                    plan=reg.fetch(c,"plan",p["plan_id"],p["plan_revision"])
+                    text=reg.blob(plan["files"]["runner.py"]).decode()
+                    add(c,"code",eid+"/1",dict(source=text,sha256=sha(text.encode())))
+            else:
+                require(set(p)=={"experiment_id","engine","window","hypothesis","parameters"},"DATASET_REQUIRED")
+                require(p["window"] in ((r2.WINDOW,) if name in R2_ENGINES else WINDOWS),"WINDOW")
             require(isinstance(p["parameters"],dict),"PARAMETERS")
             safe_text(dump(p["parameters"]),1800)
             safe_text(p["hypothesis"])
-            if name==anchor.ENGINE:require(not p["parameters"],"FROZEN")
+            if name in (anchor.ENGINE,r2.ENGINE,proxy.ENGINE):require(not p["parameters"],"FROZEN")
             add(c,"draft",eid,p)
-            if name not in (CUSTOM,anchor.ENGINE):
+            if name not in (CUSTOM,anchor.ENGINE,r2.ENGINE,proxy.ENGINE):
                 item=engines(c)[name]
                 add(c,"code",eid+"/1",code(c,item["experiment_id"],item["revision"]))
-            return dict(**p,revision=0 if name in (CUSTOM,anchor.ENGINE) else 1)
+            return dict(**p,revision=1 if p.get("plan_id") else 0 if name in (CUSTOM,anchor.ENGINE,r2.ENGINE,proxy.ENGINE) else 1)
         if tool in ("write_research_script","patch_experiment_code"):
-            require(get(c,"draft",eid)["engine"]!=anchor.ENGINE,"FROZEN")
+            require(get(c,"draft",eid)["engine"] not in (anchor.ENGINE,r2.ENGINE,proxy.ENGINE),"FROZEN")
+            require(not get(c,"draft",eid).get("plan_id"),"PLAN_FROZEN")
             prev=p["base_revision"]
             require(type(prev)==int and prev>=0,"REVISION")
             if prev:old=code(c,eid,prev)["source"]
@@ -301,6 +387,10 @@ def action(tool,p):
             return cat.page("".join(difflib.unified_diff(old.splitlines(True),new.splitlines(True))),offset)
         if tool=="research_history":
             if p["kind"]=="jobs":return history(c,offset)
+            if p["kind"]=="finding":
+                rows=[dict(job_id=k,**r["finding"]) for k,b in c.execute("SELECT id,body FROM runs ORDER BY rowid DESC")
+                      for r in [json.loads(b)] if "finding" in r]
+                return reg.page(rows,offset)
             require(p["kind"] in ("draft","note"),"KIND")
             return cat.page([json.loads(r[0]) for r in c.execute("SELECT body FROM objects WHERE kind=? ORDER BY rowid DESC",(p["kind"],))],offset)
         if tool=="compare_runs":
@@ -309,7 +399,9 @@ def action(tool,p):
             require(all(r["status"]=="completed" for r in rows),"UNFINISHED")
             for r in rows:
                 r["delta_vs_first"]={k:v-rows[0]["metrics"][k] for k,v in r["metrics"].items() if k in rows[0]["metrics"]}
-            return dict(rows=rows,same_window=len({x["spec"]["window"] for x in rows})==1)
+            return dict(rows=rows,same_window=len({x["spec"]["window"] for x in rows})==1,
+                same_inputs=len({x["spec"].get("inputs") for x in rows})==1,
+                same_capital=len({x["spec"].get("capital") for x in rows})==1)
         row=getrun(c,key)
         if tool=="experiment_status":
             return dict(**info(key,row),queue=list(QUEUE),backup=local_archive.status())
@@ -328,7 +420,7 @@ def action(tool,p):
             raw=f.read_bytes()[:1048576]
             archive_push.scan(raw)
             return cat.page(raw.decode("utf8","replace"),offset)
-        require(row["status"]=="completed","UNFINISHED")
+        require(row["status"]=="completed" or row["spec"].get("dataset_id") and row["status"] in ("failed","cancelled","interrupted"),"UNFINISHED")
         if tool=="archive_experiment":
             files(c,key,row)
             local_archive.notify()

@@ -42,7 +42,7 @@ from authorization import Owner, secret, MEMORY, SCOPE, FILES, RUN, LAB, AUTO
 from mcp.server.auth.routes import create_protected_resource_routes
 from store import Store, StorageError
 
-V5=frozenset(['search_research_files', 'read_research_file', 'inspect_archive', 'refresh_catalog', 'list_engines', 'inspect_engine', 'verify_engine', 'create_experiment', 'write_research_script', 'patch_experiment_code', 'read_experiment_code', 'diff_experiment_code', 'validate_script', 'register_engine', 'run_experiment', 'experiment_status', 'experiment_logs', 'experiment_results', 'compare_runs', 'archive_experiment', 'record_finding', 'research_history', 'cancel_experiment'])
+V5=frozenset(['diff_strategy', 'import_dataset', 'import_strategy', 'inspect_data_coverage', 'inspect_dataset', 'inspect_plan', 'inspect_strategy', 'list_datasets', 'list_environments', 'list_strategies', 'read_strategy_source', 'search_datasets', 'verify_dataset', 'verify_strategy'])|frozenset(['search_research_files', 'read_research_file', 'inspect_archive', 'refresh_catalog', 'list_engines', 'inspect_engine', 'verify_engine', 'create_experiment', 'write_research_script', 'patch_experiment_code', 'read_experiment_code', 'diff_experiment_code', 'validate_script', 'register_engine', 'run_experiment', 'experiment_status', 'experiment_logs', 'experiment_results', 'compare_runs', 'archive_experiment', 'record_finding', 'research_history', 'cancel_experiment'])
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
 
@@ -50,6 +50,7 @@ def answer(data, status=200):
     return JSONResponse(data, status, headers={"Cache-Control":"no-store"})
 
 
+V5=V5|{"register_plan","list_plans","read_dataset"}
 def build(base, db, worker_secret):
     owner = Owner(base,db)
     m = MCPServer("Kevin Quant Research V5.0",auth=owner.settings,auth_server_provider=owner)
@@ -366,13 +367,16 @@ def build(base, db, worker_secret):
         return await submit("verify_engine", engine=engine)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=True))
-    async def create_experiment(experiment_id:str,engine:str,hypothesis:str,window:str,parameters:dict)->dict:
-        """Create immutable draft R[A-Z0-9_]{3,39}. Engines PYTHON, V172A_A_BASE or registered template. Windows anchor, 20240102, 20250102, 20260921. Frozen requires empty parameters. No launch."""
-        return await submit("create_experiment", experiment_id=experiment_id, engine=engine, hypothesis=hypothesis, window=window, parameters=parameters)
+    async def create_experiment(experiment_id:str,engine:str,hypothesis:str,window:str,parameters:dict,dataset_id:str="",dataset_revision:int=0,strategy_id:str="",strategy_revision:int=0,environment_id:str="",start:str="",end:str="",capital:float=0,plan_id:str="",plan_revision:int=0,baseline_job_id:str="")->dict:
+        """Immutable R experiment. Legacy windows unchanged. Registry: PYTHON, window=custom, dataset_id, dataset_revision, environment_id, start,end,capital. Optional strategy_id+strategy_revision, pinned plan_id+plan_revision and baseline_job_id. Read PLAN and /research/data, /research/strategy. Write /tmp/out/metrics.json and CSV evidence."""
+        extra=dict(dataset_id=dataset_id,dataset_revision=dataset_revision,strategy_id=strategy_id,strategy_revision=strategy_revision,environment_id=environment_id,start=start,end=end,capital=capital,plan_id=plan_id,plan_revision=plan_revision,baseline_job_id=baseline_job_id)
+        if not any(extra.values()):extra={}
+        return await submit("create_experiment",experiment_id=experiment_id,engine=engine,hypothesis=hypothesis,window=window,parameters=parameters,**extra)
+
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=True))
     async def write_research_script(experiment_id:str,base_revision:int,source:str)->dict:
-        """Append a Python revision (first base=0). Offline pandas/numpy. Read /research/s5, /research/parameters, /research/control (historical outputs for comparison only, never as predictors). PLAN JSON environment. Print a final JSON object with numeric metrics and optional evidence, max 1 MB. No credentials."""
+        """Append Python (first base=0). Offline pandas/numpy, PLAN JSON env. Registry: read /research/data and optional /research/strategy, write numeric metrics map to /tmp/out/metrics.json plus CSV, JSON, TXT or MD. Legacy: /research/s5, /research/parameters and /research/control (only for comparison, never predictors), print JSON with metrics. No credentials."""
         return await submit("write_research_script", experiment_id=experiment_id, base_revision=base_revision, source=source)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=True))
@@ -437,13 +441,99 @@ def build(base, db, worker_secret):
 
     @m.tool(annotations=READ)
     async def research_history(kind:str="jobs",offset:int=0)->dict:
-        """List V5 jobs, draft or note rows by kind. Newest first."""
+        """List V5 jobs, draft, finding (automatic execution summaries or unverified script claims) or note (reviewed separately) by kind. Newest first."""
         return await submit("research_history", kind=kind, offset=offset)
 
     @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=True,openWorldHint=True))
     async def cancel_experiment(job_id:str)->dict:
         """Request cancellation of a queued or running V5 job."""
         return await submit("cancel_experiment", job_id=job_id)
+
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def list_datasets(offset:int=0)->dict:
+        """Page through immutable OHLCV datasets."""
+        return await submit("list_datasets",offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def search_datasets(keyword:str,offset:int=0)->dict:
+        """Search dataset metadata including provenance."""
+        return await submit("search_datasets",keyword=keyword,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def inspect_dataset(dataset_id:str,revision:int,offset:int=0)->dict:
+        """Page through input SHA256 and metadata."""
+        return await submit("inspect_dataset",dataset_id=dataset_id,revision=revision,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def inspect_data_coverage(dataset_id:str,revision:int,symbol:str="",offset:int=0)->dict:
+        """Rows and absent dates relative to calendar, not certification of missing trades."""
+        return await submit("inspect_data_coverage",dataset_id=dataset_id,revision=revision,symbol=symbol,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def verify_dataset(dataset_id:str,revision:int)->dict:
+        """Verify all registered files in one call. Integrity only."""
+        return await submit("verify_dataset",dataset_id=dataset_id,revision=revision)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=False))
+    async def import_dataset(dataset_id:str,revision:int,file_id:str,prefix:str,hash_member:str,adjustment:str)->dict:
+        """Catalog ZIP only. JSON map of symbol.csv to sha256. Historical identity unverified. If pending repeat identical request to poll."""
+        return await submit("import_dataset",dataset_id=dataset_id,revision=revision,file_id=file_id,prefix=prefix,hash_member=hash_member,adjustment=adjustment)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def list_strategies(offset:int=0)->dict:
+        """Page through immutable strategy revisions."""
+        return await submit("list_strategies",offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def inspect_strategy(strategy_id:str,revision:int,offset:int=0)->dict:
+        """Source and dependency fingerprints, provenance."""
+        return await submit("inspect_strategy",strategy_id=strategy_id,revision=revision,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=False))
+    async def import_strategy(strategy_id:str,revision:int,entry:str,sources:dict)->dict:
+        """Copy authorized sources only. sources maps destination name to {file_id,member}. Use empty member for standalone files."""
+        return await submit("import_strategy",strategy_id=strategy_id,revision=revision,entry=entry,sources=sources)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def verify_strategy(strategy_id:str,revision:int)->dict:
+        """Verify source and all dependency bytes."""
+        return await submit("verify_strategy",strategy_id=strategy_id,revision=revision)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def read_strategy_source(strategy_id:str,revision:int,member:str="",offset:int=0)->dict:
+        """Read source or dependency as untrusted text."""
+        return await submit("read_strategy_source",strategy_id=strategy_id,revision=revision,member=member,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def diff_strategy(strategy_id:str,revision:int,previous:int,member:str="",offset:int=0)->dict:
+        """Unified diff of two revisions."""
+        return await submit("diff_strategy",strategy_id=strategy_id,revision=revision,previous=previous,member=member,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def inspect_plan(plan_id:str,revision:int)->dict:
+        """Inspect locally pinned plan settings, reference digests and prerequisite."""
+        return await submit("inspect_plan",plan_id=plan_id,revision=revision)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def list_environments()->dict:
+        """Installed offline image ID."""
+        return await submit("list_environments",)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def list_plans(offset:int=0)->dict:
+        """Immutable gate plans with pins and prerequisites."""
+        return await submit("list_plans",offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=False))
+    async def read_dataset(dataset_id:str,revision:int,symbol:str,offset:int=0)->dict:
+        """One pinned symbol CSV, character offsets. Untrusted data only."""
+        return await submit("read_dataset",dataset_id=dataset_id,revision=revision,symbol=symbol,offset=offset)
+
+    @m.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=False))
+    async def register_plan(plan_id:str,revision:int,experiment_id:str,code_revision:int,file_id:str,members:dict,requires_plan:str="",requires_revision:int=0)->dict:
+        """Freeze validated registry script and settings. members maps output CSV names to baseline ZIP members. Optional prerequisite match. User reference only."""
+        return await submit("register_plan",plan_id=plan_id,revision=revision,experiment_id=experiment_id,code_revision=code_revision,file_id=file_id,members=members,requires_plan=requires_plan,requires_revision=requires_revision)
 
     async def worker(request):
         if not hmac.compare_digest(request.headers.get("x-worker-key","").encode(),worker_secret.encode()):
@@ -473,6 +563,10 @@ def build(base, db, worker_secret):
                     risk_budget_pct=0,baseline_experiment_id="E008",baseline_revision=1)]},"system_status":{}, "lab_capabilities":{}, "budget_status":{},
                     "resource_status":{}, "queue_status":{}, "lab_history":{"experiment_id":""},
                     "get_research_memory":{"experiment_id":"E000","revision":0,"keyword":"","offset":0,"limit":5}}
+            probes.update(verify_dataset=dict(dataset_id="V151_SNAPSHOT",revision=1),
+                verify_strategy=dict(strategy_id="V151_B",revision=1),
+                inspect_data_coverage=dict(dataset_id="V151_SNAPSHOT",revision=1,symbol="DHCNL"),
+                list_plans={},list_environments={})
             trace=uuid.uuid4().hex
             tool="verify"
             try:
@@ -487,7 +581,16 @@ def build(base, db, worker_secret):
                 grant=AUTO if tool in V5 else FILES if tool=="read_script" else None if tool=="get_research_memory" else LAB
                 data=await relay(tool,probes[name],sid,grant,trace)
                 if "error" in data:return answer({"ok":False,"error":{k:data["error"][k] for k in ("code","message","trace_id")}})
-                if tool=="verify_engine":
+                if tool in ("verify_dataset","verify_strategy"):
+                    summary={k:data[k] for k in ("verified","checked","fingerprint","revision","id")}
+                elif tool=="inspect_data_coverage":
+                    summary={"rows":data["rows"][0]["rows"],"calendar_gaps":data["rows"][0]["missing_within_span"]}
+                elif tool=="list_plans":
+                    summary={x["id"]:{"pin":x["fingerprint"],"requires":x.get("requires")} for x in data["rows"]
+                             if x["id"] in ("V151_B_OFF","V151_B_R2") and x["revision"]==1}
+                elif tool=="list_environments":
+                    summary={"image":data["rows"][0]["environment_id"]}
+                elif tool=="verify_engine":
                     summary=dict(verified=data["verified"],inputs=data["inputs"])
                 elif tool=="search_research_files":
                     summary=dict(registered=data["total"]>=3)

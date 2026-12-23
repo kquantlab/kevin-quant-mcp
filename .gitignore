@@ -14,3 +14,7 @@ tools/
 worker.json
 *.pem
 *.key
+
+# Never publish registry snapshots, local probes or audit exports
+/staging/
+/evidence/

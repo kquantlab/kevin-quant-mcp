@@ -67,7 +67,7 @@ class Owner:
             option=('<label><input type=checkbox name=memory value=yes>允许追加 S6 研究笔记，包括结论、失败原因、后续计划与证据。不能修改回测或删除记录。</label><br>'
                     if requested else "")
             for scope,name,desc in [(FILES,"files","允许列出和校验 Stock 与 S5 指定研究目录的文件名和 SHA-256，可读取冻结 V112 主脚本及已完成实验的 experiment.py"),
-                                    (AUTO,"auto","V5 独立研究：读取登记历史资料，创建和修订 Python，在断网 Docker 沙箱运行；或离线复现固定 A_BASE。结果及研究笔记将按本机设置自动归档至私有 GitHub。"),
+                                    (AUTO,"auto","V5 独立研究：读取并导入授权行情和策略、登记验证计划、创建和修订 Python、在断网 Docker 沙箱运行。源码、结果、失败证据及研究笔记将按本机设置自动归档至私有 GitHub。"),
                                     (LAB,"lab","允许查询实验、追踪历史成交与冻结日线、批量提交最多 12 个指定日期和本金的实验、生成受限代码、离线回测与归因、追加实验记忆、创建本地 Git 版本及取消批次。写操作须同时勾选回测和记忆。"),
                                     (RUN,"backtest","允许启动、查看和取消本机冻结 E000 回测，读取任务日志及汇总")]:
                 if scope in (pending[1].get("scopes") or []):

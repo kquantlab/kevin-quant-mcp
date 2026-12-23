@@ -95,7 +95,7 @@ with new() as c:
     print("PASS PKCE, DCR, consent, 401, tool discovery")
 
 with new() as c, tempfile.TemporaryDirectory() as tmp:
-    assert len(call("tools/list")["tools"])==61
+    assert len(call("tools/list")["tools"])==78
     def renew(rt):
         return c.post("/token",data=dict(grant_type="refresh_token",client_id=cid,refresh_token=rt,resource=base+"/mcp"))
     result=renew(refresh)
@@ -126,6 +126,10 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
     if "--autonomous" in sys.argv:
         autonomous.HOME=directory/"lab5"
         autonomous.DB=autonomous.HOME/"test.db"
+        if "--registry" in sys.argv:
+            import shutil
+            autonomous.HOME.mkdir()
+            shutil.copyfile(root/"staging/KevinQuantV5/lab.sqlite3",autonomous.DB)
         autonomous.setup()
     thread.start()
     def invoke(tool,**kwargs):
@@ -142,7 +146,7 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             print("PASS",name)
         if "--autonomous" in sys.argv:
             assert use("system_status")["structuredContent"]["autonomous_authorized"]
-            assert use("list_engines")["structuredContent"]["total"]==3
+            assert use("list_engines")["structuredContent"]["total"]==5
             assert post("verify","verify_engine")["summary"]["verified"]
             assert post("verify","search_research_files")["summary"]["registered"]
             found=use("search_research_files",keyword="v114a_native")["structuredContent"]["rows"][0]
@@ -152,6 +156,24 @@ with new() as c, tempfile.TemporaryDirectory() as tmp:
             script=use("write_research_script",experiment_id=eid,base_revision=0,source="print(123)")["structuredContent"]
             assert use("read_experiment_code",experiment_id=eid,revision=1)["structuredContent"]["sha256"]==script["sha256"]
             print("PASS new V5 scope, tools, registry, manifests, isolated draft")
+            if "--registry" in sys.argv:
+                for tool,args in [('list_datasets',{}),('list_environments',{}),('list_plans',{}),
+                     ('inspect_data_coverage',dict(dataset_id='V151_SNAPSHOT',revision=1,symbol='DHCNL')),
+                     ('verify_dataset',dict(dataset_id='V151_SNAPSHOT',revision=1)),
+                     ('verify_strategy',dict(strategy_id='V151_B',revision=1)),
+                     ('read_strategy_source',dict(strategy_id='V151_B',revision=1)),
+                     ('inspect_plan',dict(plan_id='V151_B_R2',revision=1))]:
+                    reply=use(tool,**args)['structuredContent']
+                    assert 'error' not in reply,reply.get('error')
+                    if tool=='verify_dataset':assert reply['checked']==702
+                    print('PASS MCP',tool)
+                off=json.loads((root/'staging/off.json').read_text())
+                assert use('create_experiment',**off)['structuredContent']['revision']==1
+                assert use('write_research_script',experiment_id=off['experiment_id'],base_revision=1,source='pass')['structuredContent']['error']['code']=='PLAN_FROZEN'
+                print('PASS immutable V151 draft in test DB only')
+                for n in ("verify_dataset","verify_strategy","inspect_data_coverage","list_plans","list_environments"):
+                    assert post("verify",n)["ok"],n
+                print("PASS five registry operator read probes")
             if "--docker" in sys.argv:
                 source="import json\nprint(json.dumps({'metrics':{'probe':42}}))"
                 patch=use("write_research_script",experiment_id=eid,base_revision=1,source=source)["structuredContent"]

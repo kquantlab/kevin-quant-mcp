@@ -28,7 +28,8 @@ def image():
     require(re.fullmatch("sha256:[a-f0-9]{64}",key),"BOX_PIN")
     return key
 
-def execute(source,cancel,folder=None,plan=None,limit=900,log=None,expected=None):
+def execute(source,cancel,folder=None,plan=None,limit=900,log=None,expected=None,artifacts=False):
+    cap=16000000 if artifacts else 1048576
     key=image()
     require(not expected or key==expected,"BOX_CHANGED")
     name="kql-"+uuid.uuid4().hex
@@ -49,7 +50,7 @@ def execute(source,cancel,folder=None,plan=None,limit=900,log=None,expected=None
                           env=env,creationflags=resources.FLAGS)
     buf=bytearray()
     def drain():
-        while len(buf)<=1048576:
+        while len(buf)<=cap:
             part=proc.stdout.read1(8192)
             if not part:return
             buf.extend(part)
@@ -66,25 +67,28 @@ def execute(source,cancel,folder=None,plan=None,limit=900,log=None,expected=None
         while proc.poll() is None:
             if cancel.wait(.15) or resources.stopping():raise InterruptedError
             if time.monotonic()>=deadline:raise TimeoutError
-            require(len(buf)<=1048576,"OUTPUT_LIMIT")
+            require(len(buf)<=cap,"OUTPUT_LIMIT")
             if time.monotonic()>tick:
                 require(not resources.reason(resources.measure(False),True),"RESOURCE_LOW")
                 tick=time.monotonic()+3
         reader.join(5)
-        require(not reader.is_alive() and len(buf)<=1048576,"OUTPUT_LIMIT")
+        require(not reader.is_alive() and len(buf)<=cap,"OUTPUT_LIMIT")
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
             subprocess.run(docker("rm","-f",name),env=env,stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL,timeout=12,creationflags=resources.FLAGS)
-        if log:log.write_bytes(bytes(buf))
+        if log:
+            body=bytes(buf)
+            if artifacts and proc.returncode==0:body=body.rstrip().rpartition(b'\n')[0]
+            log.write_bytes(body[:1048576])
     text=buf.decode("utf8","replace").strip()
     if proc.returncode:
         if not folder:return dict(valid=False,diagnostic=text[-1500:])
         raise ValueError("SCRIPT_FAILED")
     try:
-        result=json.loads(text.splitlines()[-1])
+        result=json.loads(text.rsplit("\n",1)[-1])
         json.dumps(result,allow_nan=False)
     except (ValueError,IndexError,RecursionError):raise ValueError("RESULT_JSON") from None
     require(type(result)==dict,"RESULT_OBJECT")
